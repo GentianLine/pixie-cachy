@@ -874,29 +874,31 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 
 # --- kernel ---------------------------------------------------------------
-# Always download fresh from a mirror. We STREAM the package (curl | decompress
-# | tar) and extract ONLY vmlinuz to stdout — the ~90 MB package is never written
-# to disk, so no per-file size cap is hit.
-echo "  Downloading the Arch 'linux' kernel from a mirror (streaming, ~1 min)..."
+# Always download fresh from a mirror and extract the vmlinuz. The image's path
+# differs across packaging eras, so we unpack to a temp dir and search both:
+#   old: boot/vmlinuz-linux*
+#   new: usr/lib/modules/<ver>/vmlinuz        (current Arch layout)
+echo "  Downloading the Arch 'linux' kernel from a mirror (~1 min)..."
 KERN_OK=0
 for repo in core extra; do
     FN=$(latest_pkg "$repo" 'linux-[0-9][^" ]*x86_64\.pkg\.tar\.(zst|xz)') || continue
     [[ -n "$FN" ]] || continue
-    case "$FN" in
-        *.zst) DCMD="zstd -dc" ;;
-        *.xz)  DCMD="xz -dc" ;;
-        *)     continue ;;
-    esac
     for m in "${MIRRORS[@]}"; do
         base="${m//\$repo/$repo}"; base="${base//\$arch/x86_64}"
         echo "    trying $base/$FN"
-        if curl -fsSL --retry 2 --max-time 300 "$base/$FN" | eval "$DCMD" \
-             | tar -xO --wildcards 'boot/vmlinuz-linux*' > "$PROJ/http/vmlinuz"; then
-            if [[ -s "$PROJ/http/vmlinuz" ]]; then
-                echo "  Kernel: $PROJ/http/vmlinuz ($(du -h "$PROJ/http/vmlinuz" | cut -f1))"
-                KERN_OK=1
-                break 2
-            fi
+        rm -rf "$T/kern"; mkdir -p "$T/kern"
+        if [[ "$FN" == *.zst ]]; then
+            curl -fsSL --retry 2 --max-time 300 "$base/$FN" | zstd -dc | tar -x -C "$T/kern" || continue
+        else
+            curl -fsSL --retry 2 --max-time 300 "$base/$FN" | xz -dc | tar -x -C "$T/kern" || continue
+        fi
+        V="$(ls "$T"/kern/boot/vmlinuz-linux* 2>/dev/null | head -1)"
+        [[ -n "$V" ]] || V="$(find "$T"/kern/usr/lib/modules -name vmlinuz 2>/dev/null | head -1)"
+        if [[ -n "$V" && -s "$V" ]]; then
+            cp "$V" "$PROJ/http/vmlinuz"
+            echo "  Kernel: $PROJ/http/vmlinuz ($(du -h "$PROJ/http/vmlinuz" | cut -f1)) [${V#"$T/kern/"}]"
+            KERN_OK=1
+            break 2
         fi
     done
 done
