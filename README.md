@@ -108,7 +108,7 @@ Agent connects → provision.sh:
 
 ```bash
 # 1. One-time: set up the provisioning server on the agent machine
-git clone https://github.com/glassresistor/pixie-cachy
+git clone https://github.com/GentianLine/pixie-cachy
 cd pixie-cachy
 ./bootstrap.sh --iface eth0 --subnet 10.0.99.0/24 --server-ip 10.0.99.1
 systemctl start pxe-provision
@@ -144,6 +144,12 @@ the whole project tree next to itself.
 │   ├── snapshot.sh         # create a named btrfs snapshot before changes
 │   ├── rollback.sh         # restore from a snapshot (reboots target)
 │   └── status.sh           # system state, disk usage, recent snapshots
+├── test/
+│   └── qemu-fastloop.sh    # end-to-end VM test: boots our initrd in QEMU,
+│                           # installs into a qcow2, verifies the result
+├── docs/
+│   └── sandbox-handoff-prompt.md  # self-contained prompt for handing setup
+│                                 # to a fresh agent on a permanent machine
 └── agent-auth/             # the ed25519 keypair (generated, gitignored, mode 700)
 ```
 
@@ -209,6 +215,72 @@ Next PXE boot picks up all changes automatically. No ISO, no USB.
   kernel are unsigned.
 - Optional: IPMI/iDRAC/Redfish so the agent can power on targets and set boot
   order remotely for true zero-touch.
+
+## Testing without real hardware
+
+Three tiers, cheapest first. All of them run from the agent machine.
+
+### Tier 1 — Smoke test (no VM, ~30 s)
+
+Verifies the server side is actually serving a bootable chain:
+
+```bash
+./bootstrap.sh --check                                   # repo tree in sync
+curl -s http://localhost/boot.ipxe | head -5             # iPXE script served
+curl -sI http://localhost/vmlinuz | grep -i content-length   # kernel present
+zcat http/initrd.img | cpio -t 2>/dev/null | grep -E '^\./(init|root)' \
+    | head        # initrd contains /init and the baked-in pubkey dir
+```
+
+### Tier 2 — Fast-loop VM test (~15 min, recommended)
+
+```bash
+pacman -S --noconfirm qemu-system-x86_64   # or apt: qemu-system-x86
+./test/qemu-fastloop.sh 40                 # 40G virtual disk
+```
+
+This boots **our exact `http/vmlinuz` + `http/initrd.img`** directly in QEMU
+(`-kernel`/`-initrd`, slirp network → guest at `10.0.2.15`), waits for the
+initrd's sshd, runs `provision.sh` over SSH against a virtual disk, then
+relaunches QEMU *without* `-kernel` so the VM boots from the freshly installed
+qcow2 — and verifies hostname, snapper snapshots, and services.
+
+It exercises everything a real target would run (initrd → sshd → full install
+→ first boot of the installed system) with zero PXE firmware involved. Logs
+land in `test/run/` (`phase1.log`, `provision.log`, `phase2.log`).
+
+### Tier 3 — Full PXE chain (highest fidelity)
+
+Tests the actual firmware boot path: NIC PXE ROM → DHCP → TFTP(ipxe.pxe) →
+HTTP(boot.ipxe) → kernel+initrd. Needs a TAP interface on the provisioning
+subnet so dnsmasq sees the VM exactly like real hardware:
+
+```bash
+# 1. TAP bridge onto the provisioning subnet (adjust to match /etc/dnsmasq-pxe.conf)
+sudo ip tuntap add user $(whoami) mode tap pixie0
+sudo ip addr add 10.0.99.2/24 dev pixie0 && sudo ip link set up pixie0
+
+# 2. QEMU VM with a PXE-capable NIC, boot order: network first
+qemu-img create -f qcow2 target.qcow2 40G
+qemu-system-x86_64 -enable-kvm -m 4G -smp 2 \
+    -drive file=target.qcow2,format=qcow2 \
+    -netdev tap,id=n0,ifname=pixie0,script=no,downscript=no \
+    -device virtio-net-pci,netdev=n0 \
+    -boot n -nographic
+```
+
+SeaBIOS's PXE ROM chainloads TFTP `ipxe.pxe` from dnsmasq and the rest is the
+real path — including `agent/provision.sh <MAC>` working unmodified (the VM's
+default virtio MAC is `52:54:00:12:34:56`). After provisioning, power off,
+remove `-boot n`, and boot from disk.
+
+### Container note
+
+Containers can't PXE-boot (no firmware), so they're only useful for Tier 1
+smoke tests and for developing the scripts themselves. For any end-to-end
+verification use Tier 2 or 3 — the fast loop is close enough to real hardware
+that a pass there means the initrd, install scripts, and installed-system
+config are all sound.
 
 ## Troubleshooting
 

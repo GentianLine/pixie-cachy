@@ -105,6 +105,7 @@ http/vmlinuz
 http/initrd.img
 server/tftp/ipxe.pxe
 server/tftp/ipxe.efi
+test/run/
 CACHY_PXE_GITIGNORE
 echo "  wrote .gitignore"
 # ============================================================================
