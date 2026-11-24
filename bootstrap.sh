@@ -689,7 +689,8 @@ listen-address=$SERVER_IP
 dhcp-range=$SUBNET,static,routers,$SERVER_IP,24h
 dhcp-option=3,$SERVER_IP
 dhcp-option=6,1.1.1.1,8.8.8.8
-pxe-service=x86PC, "pixie-cachy", ipxe
+pxe-service=x86PC, "pixie-cachy", ipxe.pxe
+pxe-service=EFI64, "pixie-cachy (UEFI)", ipxe.efi
 enable-tftp
 tftp-root=$PROJ/server/tftp
 port-range=2000,3000
@@ -832,33 +833,124 @@ echo "  Key: $KF (private stays on this machine; pubkey is baked into the initrd
 
 # [3/5] Kernel + iPXE binaries
 echo "[3/5] Fetching kernel and iPXE..."
+# Mirror bases ($repo/$arch placeholders). The user's own (ranked) mirrorlist
+# first, then well-known fallbacks. Repo directory listings are a stable
+# interface even when archweb's package pages are unavailable.
+MIRRORS=()
+if [[ -f /etc/pacman.d/mirrorlist ]]; then
+    while IFS= read -r srv; do
+        MIRRORS+=("${srv#*= }")
+        if (( ${#MIRRORS[@]} >= 3 )); then break; fi
+    done < <(grep '^Server' /etc/pacman.d/mirrorlist)
+fi
+MIRRORS+=("https://geo.mirror.pkgbuild.com/\$repo/os/\$arch" \
+          "https://arch.mirror.constant.net/\$repo/os/\$arch" \
+          "https://mirrors.kernel.org/archlinux/\$repo/os/\$arch")
+
+# mirror_get <repo> <file> <dest> — download a package from any working mirror.
+mirror_get() {
+    local repo="$1" file="$2" dest="$3" m base
+    for m in "${MIRRORS[@]}"; do
+        base="${m//\$repo/$repo}"; base="${base//\$arch/x86_64}"
+        if curl -fsSL --retry 2 --max-time 300 -o "$dest" "$base/$file" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# latest_pkg <repo> <grep-regex> — newest matching package filename from a listing.
+latest_pkg() {
+    local repo="$1" pat="$2" m base fn
+    for m in "${MIRRORS[@]}"; do
+        base="${m//\$repo/$repo}"; base="${base//\$arch/x86_64}"
+        fn=$(curl -fsSL --max-time 30 "$base/" 2>/dev/null | grep -oP "$pat" | sort -V | tail -1)
+        if [[ -n "$fn" ]]; then echo "$fn"; return 0; fi
+    done
+    return 1
+}
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+# --- kernel ---------------------------------------------------------------
 # Prefer any locally installed kernel (CachyOS variants, LTS, etc.) over downloading.
 KERN=$(ls /boot/vmlinuz-linux-cachyos* /boot/vmlinuz-linux* 2>/dev/null | head -1)
 if [[ -n "$KERN" ]]; then
     echo "  Using local kernel: $KERN"
     cp "$KERN" "$PROJ/http/vmlinuz"
 else
-    echo "  No local kernel in /boot. Downloading latest Arch linux package (~80 MB; takes a minute) ..."
-    T=$(mktemp -d)
-    curl -fsSL --retry 3 https://archlinux.org/packages/extra/x86_64/linux/ \
-        | grep -oP 'linux-\K[0-9]+\.[0-9]+\.[0-9]+[^" ]*\.pkg\.tar\.(zst|xz)' \
-        | head -1 > "$T/fn" || true
-    if [[ ! -s "$T/fn" ]]; then
-        echo "  ERROR: could not determine latest linux package name."; rm -rf "$T"; exit 1
+    echo "  No local kernel in /boot. Downloading the Arch 'linux' package (~80 MB; takes a minute) ..."
+    # The kernel pkgbase is in 'core' (it used to be in 'extra'); try both.
+    DL=""
+    KVER=$(pacman -Si linux 2>/dev/null | awk '/^Version/{print $2}')
+    if [[ -n "$KVER" ]]; then
+        for repo in core extra; do
+            for ext in zst xz; do
+                if mirror_get "$repo" "linux-${KVER}-x86_64.pkg.tar.${ext}" "$T/kpkg"; then
+                    DL="$T/kpkg"; break 2
+                fi
+            done
+        done
     fi
-    echo "  Downloading $(cat "$T/fn") ..."
-    curl -fL --retry 3 -o "$T/p" \
-        "https://geo.mirror.pkgbuild.com/repo/extra/os/x86_64/$(cat "$T/fn")" || {
-        echo "  ERROR: kernel download failed (network?). Re-run $0 --prepare to retry."; rm -rf "$T"; exit 1; }
-    tar -xf "$T/p" -C "$T" || {
-        echo "  ERROR: kernel package is corrupt/truncated. Re-run $0 --prepare to re-download."; rm -rf "$T"; exit 1; }
-    cp "$T"/boot/vmlinuz-* "$PROJ/http/vmlinuz"
-    rm -rf "$T"
+    if [[ -z "$DL" ]]; then
+        echo "  (pacman version lookup unavailable — scanning mirror listings...)"
+        for repo in core extra; do
+            FN=$(latest_pkg "$repo" 'linux-[0-9][^" ]*x86_64\.pkg\.tar\.(zst|xz)') || continue
+            if [[ -n "$FN" ]] && mirror_get "$repo" "$FN" "$T/kpkg"; then
+                DL="$T/kpkg"; break
+            fi
+        done
+    fi
+    if [[ -z "$DL" ]]; then
+        echo "  ERROR: could not download the linux kernel package from any mirror."
+        echo "  Copy any x86_64 vmlinuz to $PROJ/http/vmlinuz manually, then re-run."; exit 1
+    fi
+    tar -xf "$DL" -C "$T" || { echo "  ERROR: kernel package is corrupt/truncated. Re-run $0 --prepare to re-download."; exit 1; }
+    cp "$(ls "$T"/boot/vmlinuz-linux* 2>/dev/null | head -1)" "$PROJ/http/vmlinuz" || {
+        echo "  ERROR: no vmlinuz found inside the kernel package."; exit 1; }
+    echo "  Kernel: $PROJ/http/vmlinuz"
 fi
-curl -sL -o "$PROJ/server/tftp/ipxe.pxe" \
-    "https://downloads.ipxe.org/1.21.1/bin/ipxe.pxe" 2>/dev/null || true
-curl -sL -o "$PROJ/server/tftp/ipxe.efi" \
-    "https://downloads.ipxe.org/1.21.1/bin-x64-efi/ipxe.efi" 2>/dev/null || true
+
+# --- iPXE ------------------------------------------------------------------
+# Three fallbacks: locally installed ipxe package (installed in [1/5]),
+# upstream downloads.ipxe.org, then the Arch 'ipxe' package from a mirror.
+if [[ -f /usr/share/ipxe/ipxe.pxe ]]; then
+    echo "  Using locally installed iPXE (/usr/share/ipxe)"
+    cp /usr/share/ipxe/ipxe.pxe "$PROJ/server/tftp/ipxe.pxe"
+    cp /usr/share/ipxe/x86_64/ipxe.efi "$PROJ/server/tftp/ipxe.efi" 2>/dev/null || true
+elif curl -fsSL --retry 2 --max-time 60 -o "$PROJ/server/tftp/ipxe.pxe" \
+        "https://downloads.ipxe.org/1.21.1/bin/ipxe.pxe" && \
+     curl -fsSL --retry 2 --max-time 60 -o "$PROJ/server/tftp/ipxe.efi" \
+        "https://downloads.ipxe.org/1.21.1/bin-x64-efi/ipxe.efi"; then
+    echo "  iPXE from downloads.ipxe.org"
+else
+    echo "  downloads.ipxe.org unreachable — extracting iPXE from the Arch 'ipxe' package..."
+    IPKG=""
+    IVER=$(pacman -Si ipxe 2>/dev/null | awk '/^Version/{print $2}')
+    if [[ -n "$IVER" ]]; then
+        for repo in extra core; do
+            for ext in zst xz; do
+                if mirror_get "$repo" "ipxe-${IVER}-x86_64.pkg.tar.${ext}" "$T/ipkg"; then
+                    IPKG="$T/ipkg"; break 2
+                fi
+            done
+        done
+    fi
+    if [[ -z "$IPKG" ]]; then
+        for repo in extra core; do
+            FN=$(latest_pkg "$repo" 'ipxe-[0-9][^" ]*x86_64\.pkg\.tar\.(zst|xz)') || continue
+            if [[ -n "$FN" ]] && mirror_get "$repo" "$FN" "$T/ipkg"; then IPKG="$T/ipkg"; break; fi
+        done
+    fi
+    if [[ -z "$IPKG" ]]; then
+        echo "  ERROR: could not fetch iPXE (local package, downloads.ipxe.org, and"
+        echo "  Arch mirrors all failed). Download ipxe.pxe into $PROJ/server/tftp/ manually."; exit 1
+    fi
+    tar -xf "$IPKG" -C "$T"
+    cp "$T/usr/share/ipxe/ipxe.pxe" "$PROJ/server/tftp/ipxe.pxe"
+    cp "$T/usr/share/ipxe/x86_64/ipxe.efi" "$PROJ/server/tftp/ipxe.efi" 2>/dev/null || true
+fi
 [[ -f "$PROJ/server/tftp/ipxe.pxe" ]] || {
     echo "  ERROR: ipxe.pxe missing. Download it into $PROJ/server/tftp/ manually."; exit 1; }
 
@@ -916,7 +1008,8 @@ listen-address=$SERVER_IP
 dhcp-range=$SUBNET,static,routers,$GATEWAY,24h
 dhcp-option=3,$GATEWAY
 dhcp-option=6,1.1.1.1,8.8.8.8
-pxe-service=x86PC, "pixie-cachy", ipxe
+pxe-service=x86PC, "pixie-cachy", ipxe.pxe
+pxe-service=EFI64, "pixie-cachy (UEFI)", ipxe.efi
 enable-tftp
 tftp-root=$PROJ/server/tftp
 port-range=2000,3000
