@@ -110,8 +110,18 @@ Agent connects → provision.sh:
 # 1. One-time: set up the provisioning server on the agent machine
 git clone https://github.com/GentianLine/pixie-cachy
 cd pixie-cachy
+./bootstrap.sh --prepare                                        # safe phase only
+#    -> installs deps, generates the agent key, downloads kernel + iPXE,
+#       builds the initrd. Touches NO /etc or systemd config.
+#    Stop here and explore: http/, server/tftp/, agent-auth/, the scripts.
 ./bootstrap.sh --iface eth0 --subnet 10.0.99.0/24 --server-ip 10.0.99.1
+#    -> dangerous phase: writes /etc/dnsmasq-pxe.conf, nginx vhost,
+#       pxe-provision.service + daemon-reload + enable.
 systemctl start pxe-provision
+
+# Alternative to the last two steps — test WITHOUT any system changes:
+# foreground dnsmasq+nginx with logs in your terminal, Ctrl-C stops it all.
+sudo ./server/run-debug.sh --iface eth0 --subnet 10.0.99.0/24 --server-ip 10.0.99.1
 
 # 2. One-time on the target: BIOS → "Boot from Network" (or IPMI/Redfish)
 
