@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ============================================================================
-# cachy-pxe-bootstrap.sh — Self-contained zero-touch CachyOS provisioning
+# cachy-pixie-bootstrap.sh — Self-contained zero-touch CachyOS provisioning
 #
 # Hand this script to an AI agent (or run it yourself). It creates the entire
-# cachy-pxe project tree and sets up a local PXE network-boot server that:
+# cachy-pixie project tree and sets up a local PXE network-boot server that:
 #
 #   1. Serves a minimal initrd with key-only SSH over PXE/iPXE/HTTP
 #   2. Lets an agent connect to any PXE-booted machine on the LAN
@@ -18,7 +18,7 @@
 #
 # Run from a clone of this repo to work in place (files are regenerated from the
 # embedded copies below, so the tree can never drift from this script). Run the
-# single file anywhere else and it creates a fresh ./cachy-pxe/ project dir.
+# single file anywhere else and it creates a fresh ./cachy-pixie/ project dir.
 #
 # After setup, provision a machine with:
 #   agent/provision.sh <TARGET_MAC>
@@ -27,11 +27,11 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # In-repo (initrd/ + agent/ sit next to this script) -> work in place.
-# Standalone single-file distribution -> create ./cachy-pxe/ project dir.
+# Standalone single-file distribution -> create ./cachy-pixie/ project dir.
 if [[ -d "$ROOT_DIR/initrd" && -d "$ROOT_DIR/agent" ]]; then
     PROJ="$ROOT_DIR"
 else
-    PROJ="$ROOT_DIR/cachy-pxe"
+    PROJ="$ROOT_DIR/cachy-pixie"
 fi
 IFACE="eth0"
 SUBNET="10.0.99.0/24"
@@ -52,7 +52,7 @@ while [[ $# -gt 0 ]]; do
 done
 GATEWAY="$SERVER_IP"
 
-echo "=== cachy-pxe bootstrap ==="
+echo "=== cachy-pixie bootstrap ==="
 echo "  Project dir : $PROJ"
 echo "  Interface   : $IFACE"
 echo "  Subnet      : $SUBNET"
@@ -77,7 +77,7 @@ set server ${next-server}
 set mac ${mac:hexhyp}
 set host ${hostname:-target}
 
-echo "cachy-pxe: Booting from ${server}"
+echo "cachy-pixie: Booting from ${server}"
 echo "  MAC : ${mac}"
 echo "  Host: ${host}"
 
@@ -87,8 +87,8 @@ sleep 1
 kernel /vmlinuz \
     initrd=/initrd.img \
     ip=dhcp \
-    cachy_pxe.mac=${mac} \
-    cachy_pxe.host=${host} \
+    cachy_pixie.mac=${mac} \
+    cachy_pixie.host=${host} \
     console=tty0 console=ttyS0,115200n8
 
 initrd /initrd.img
@@ -180,18 +180,18 @@ echo "  wrote initrd/build-initrd.sh"
 # ============================================================================
 cat > "$PROJ/initrd/init" <<'CACHY_PXE_INIT'
 #!/bin/sh
-# /init for cachy-pxe provisioning initrd
+# /init for cachy-pixie provisioning initrd
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 # Parse kernel cmdline for target identity (set by boot.ipxe)
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
-        cachy_pxe.mac=*)   MAC="${arg#*=}" ;;
-        cachy_pxe.host=*)  HOST="${arg#*=}" ;;
+        cachy_pixie.mac=*)   MAC="${arg#*=}" ;;
+        cachy_pixie.host=*)  HOST="${arg#*=}" ;;
     esac
 done
 HOST="${HOST:-target}"
-echo "cachy-pxe init: host=$HOST mac=$MAC"
+echo "cachy-pixie init: host=$HOST mac=$MAC"
 
 # Mount essential pseudo-filesystems
 mount -t proc proc /proc
@@ -216,7 +216,7 @@ hostname "$HOST" 2>/dev/null || true
 # Start sshd (key-only; agent pubkey was baked in at build time)
 mkdir -p /run/sshd
 /usr/sbin/sshd -D -e &
-echo "READY $IP $HOST" > /tmp/cachy-pxe-ready
+echo "READY $IP $HOST" > /tmp/cachy-pixie-ready
 echo "sshd up. Waiting for agent connection..."
 
 # Stay alive as PID 1
@@ -233,7 +233,7 @@ set -euo pipefail
 # Full CachyOS install on the PXE-booted target.
 # Called by the agent over SSH. Usage: provision.sh /dev/nvme0n1 [hostname]
 DISK="${1:?Usage: provision.sh /dev/sdX [hostname]}"
-HN="${2:-$(cat /proc/cmdline | grep -oP 'cachy_pxe\.host=\K[^ ]+' || echo cachyos)}"
+HN="${2:-$(cat /proc/cmdline | grep -oP 'cachy_pixie\.host=\K[^ ]+' || echo cachyos)}"
 MNT=/mnt
 
 echo "=== Provisioning: disk=$DISK host=$HN ==="
@@ -407,7 +407,7 @@ echo "  wrote initrd/post-install.sh"
 # ============================================================================
 cat > "$PROJ/agent/lib.sh" <<'CACHY_PXE_AGENT_LIB'
 #!/bin/bash
-# Shared helpers for cachy-pxe agent scripts.
+# Shared helpers for cachy-pixie agent scripts.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 AUTH_DIR="$PROJECT_DIR/agent-auth"
@@ -469,7 +469,7 @@ MAC="${1:?Usage: provision.sh <TARGET_MAC> [disk] [hostname]}"
 DISK="${2:-AUTO}"
 HN="${3:-cachyos-$(echo $MAC | tr ':' '-' | cut -c7-12)}"
 
-echo "=== cachy-pxe: Provisioning $MAC ==="
+echo "=== cachy-pixie: Provisioning $MAC ==="
 echo "  Hostname: $HN"
 echo "  Disk: $DISK"
 echo ""
@@ -662,7 +662,7 @@ fi
 echo "[2/5] Generating agent keypair..."
 KF="$PROJ/agent-auth/agent_ed25519"
 if [[ ! -f "$KF" ]]; then
-    /usr/bin/ssh-keygen -t ed25519 -f "$KF" -N "" -C "cachy-pxe@$(hostname)"
+    /usr/bin/ssh-keygen -t ed25519 -f "$KF" -N "" -C "cachy-pixie@$(hostname)"
 fi
 chmod 600 "$KF"
 echo "  Key: $KF (private stays on this machine; pubkey is baked into the initrd)"
@@ -703,21 +703,21 @@ echo "[4/5] Building initrd..."
 # [5/5] Service configs + systemd unit
 echo "[5/5] Configuring dnsmasq + nginx + systemd..."
 cat > /etc/dnsmasq-pxe.conf <<DNSEOF
-# cachy-pxe: DHCP + TFTP for network-boot provisioning (generated by bootstrap)
+# cachy-pixie: DHCP + TFTP for network-boot provisioning (generated by bootstrap)
 interface=$IFACE
 bind-interfaces
 listen-address=$SERVER_IP
 dhcp-range=$SUBNET,static,routers,$GATEWAY,24h
 dhcp-option=3,$GATEWAY
 dhcp-option=6,1.1.1.1,8.8.8.8
-pxe-service=x86PC, "cachy-pxe", ipxe
+pxe-service=x86PC, "cachy-pixie", ipxe
 enable-tftp
 tftp-root=$PROJ/server/tftp
 port-range=2000,3000
 DNSEOF
 
 cat > /etc/nginx/conf.d/pxe-provision.conf <<NGXEOF
-# cachy-pxe: HTTP serving of boot files (generated by bootstrap)
+# cachy-pixie: HTTP serving of boot files (generated by bootstrap)
 server {
     listen 80;
     server_name _;
@@ -730,7 +730,7 @@ NGXEOF
 
 cat > /etc/systemd/system/pxe-provision.service <<'SVC_FILE'
 [Unit]
-Description=cachy-pxe provisioning server (DHCP+TFTP+HTTP)
+Description=cachy-pixie provisioning server (DHCP+TFTP+HTTP)
 After=network-online.target
 Wants=network-online.target
 [Service]
@@ -746,7 +746,7 @@ systemctl enable pxe-provision.service 2>/dev/null || true
 
 echo ""
 echo "============================================================"
-echo "  cachy-pxe setup complete."
+echo "  cachy-pixie setup complete."
 echo "============================================================"
 echo ""
 echo "  Project:    $PROJ"

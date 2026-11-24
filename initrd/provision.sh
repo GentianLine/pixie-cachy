@@ -3,7 +3,7 @@ set -euo pipefail
 # Full CachyOS install on the PXE-booted target.
 # Called by the agent over SSH. Usage: provision.sh /dev/nvme0n1 [hostname]
 DISK="${1:?Usage: provision.sh /dev/sdX [hostname]}"
-HN="${2:-$(cat /proc/cmdline | grep -oP 'cachy_pxe\.host=\K[^ ]+' || echo cachyos)}"
+HN="${2:-$(cat /proc/cmdline | grep -oP 'cachy_pixie\.host=\K[^ ]+' || echo cachyos)}"
 MNT=/mnt
 
 echo "=== Provisioning: disk=$DISK host=$HN ==="

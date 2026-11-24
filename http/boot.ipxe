@@ -4,7 +4,7 @@ set server ${next-server}
 set mac ${mac:hexhyp}
 set host ${hostname:-target}
 
-echo "cachy-pxe: Booting from ${server}"
+echo "cachy-pixie: Booting from ${server}"
 echo "  MAC : ${mac}"
 echo "  Host: ${host}"
 
@@ -14,8 +14,8 @@ sleep 1
 kernel /vmlinuz \
     initrd=/initrd.img \
     ip=dhcp \
-    cachy_pxe.mac=${mac} \
-    cachy_pxe.host=${host} \
+    cachy_pixie.mac=${mac} \
+    cachy_pixie.host=${host} \
     console=tty0 console=ttyS0,115200n8
 
 initrd /initrd.img

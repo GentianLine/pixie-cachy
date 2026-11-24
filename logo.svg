@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- cachy-pxe logo: boot arrow rising above a stack of btrfs COW snapshot layers -->
+  <!-- cachy-pixie logo: boot arrow rising above a stack of btrfs COW snapshot layers -->
   <rect x="8" y="8" width="496" height="496" rx="104" fill="#0F172A" stroke="#1E293B" stroke-width="3"/>
   <!-- boot arrow -->
   <polygon points="256,44 206,108 306,108" fill="#F8FAFC"/>
@@ -14,5 +14,5 @@
   <circle cx="143" cy="359" r="9" fill="#0F172A" opacity="0.78"/>
   <!-- wordmark -->
   <text x="256" y="464" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif"
-        font-weight="bold" font-size="56" fill="#E2E8F0">cachy-pxe</text>
+        font-weight="bold" font-size="56" fill="#E2E8F0">cachy-pixie</text>
 </svg>

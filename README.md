@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="logo.png" width="240" alt="cachy-pxe — boot arrow above a stack of btrfs snapshot layers">
+  <img src="logo.png" width="240" alt="cachy-pixie — boot arrow above a stack of btrfs snapshot layers">
 </p>
 
-<h1 align="center">cachy-pxe</h1>
+<h1 align="center">cachy-pixie</h1>
 
 <p align="center">
   <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg">
@@ -27,7 +27,7 @@ layout, snapper snapshot protection, GRUB bootable snapshots, firewall — and
 reboots into it. From that point on, every change the agent makes is protected
 by a one-command snapshot/rollback workflow.
 
-| Requirement | How cachy-pxe meets it |
+| Requirement | How cachy-pixie meets it |
 |---|---|
 | Easy to build & maintain | A kernel + ~50 MB initrd served from a local web server. Change a script, rebuild the initrd, next boot picks it up. No ISO toolchain. |
 | Zero credentials to manage | One ed25519 keypair, generated once by the bootstrap. The public key is baked into the initrd image and written to the target during install. No passwords exist anywhere. |
@@ -36,12 +36,37 @@ by a one-command snapshot/rollback workflow.
 
 ## Why not fork the CachyOS ISO?
 
-| Forked ISO | cachy-pxe |
+Because a new distro doesn't close the gap — it just makes what you have to
+carry across it bigger. The hard part of putting Linux on a machine ends
+*before the OS exists*: between power-on and first boot there is no disk to
+install onto, no network config, no shell — just firmware talking TFTP at a
+NIC. Every forked ISO quietly assumes someone already got past that gap by
+hand: a USB stick, a KVM console, an ISO mount. Forking CachyOS moves the
+problem into a 4 GB image instead of solving it.
+
+cachy-pixie attacks the gap itself: 50 MB of initrd, one key, zero hands on
+the keyboard.
+
+| Forked ISO | cachy-pixie |
 |---|---|
 | Rebuild + re-flash a ~4 GB ISO on every update | Edit 1–2 scripts, rebuild a 50 MB initrd (seconds) |
 | Physical media per target (or PXE anyway) | Network only, zero physical media |
 | Key rotation = rebuild the whole ISO | Rebuild initrd, or append to `authorized_keys` on live targets |
 | Opaque image, hard to audit | Plain shell scripts you can read and review |
+
+### And a word on Omarchy
+
+People ask why not just use DHH's distro, so let's be blunt: **fuck DHH.**
+He spent a year and $18.5M of other people's money shipping "opinionated
+Arch" — which his own critics describe as mostly configuration layered over
+Arch — while the actual hard part of putting Linux on a new machine (the 90
+seconds between power-on and your OS existing) went completely untouched.
+Then he published a doctrine of "benevolent dictatorship", rejected codes of
+conduct, and his blog post calling for the deportation of Romani people in
+Europe — comparing it to shooting wolves — got his corporate sponsors into a
+mess their own customers had to publicly distance themselves from. We would
+rather spend our time on the 50 MB that actually boots your machine than on
+ideology.
 
 ## How it works
 
@@ -73,8 +98,8 @@ Agent connects → provision.sh:
 
 ```bash
 # 1. One-time: set up the provisioning server on the agent machine
-git clone https://github.com/glassresistor/cachy-pxe
-cd cachy-pxe
+git clone https://github.com/glassresistor/cachy-pixie
+cd cachy-pixie
 ./bootstrap.sh --iface eth0 --subnet 10.0.99.0/24 --server-ip 10.0.99.1
 systemctl start pxe-provision
 
@@ -180,7 +205,7 @@ Next PXE boot picks up all changes automatically. No ISO, no USB.
 | Symptom | Fix |
 |---|---|
 | Target never appears in `wait_for_target` | Check `/var/lib/dnsmasq.leases`, confirm `interface=` in `/etc/dnsmasq-pxe.conf` matches the provisioning NIC, and that the target actually PXE-boots (serial/console). |
-| Lease appears but SSH times out | The initrd's sshd may not be up yet — `wait_for_target` retries for 60 s. If it persists, console into the target: `/tmp/cachy-pxe-ready` should contain `READY <ip> <host>`. |
+| Lease appears but SSH times out | The initrd's sshd may not be up yet — `wait_for_target` retries for 60 s. If it persists, console into the target: `/tmp/cachy-pixie-ready` should contain `READY <ip> <host>`. |
 | `vmlinuz` missing after setup | Copy any x86_64 kernel to `http/vmlinuz` and re-run `bootstrap.sh`. |
 | UEFI machine won't chainload iPXE | Disable Secure Boot or enable CSM; stock PXE ROMs only load unsigned option ROMs when SB is off. |
 | Install fails mid-pacstrap | Reboot the target (it PXE-boots again), re-run `agent/provision.sh <MAC>`. The disk is wiped at the start of every run — provisioning is idempotent from a cold boot. |

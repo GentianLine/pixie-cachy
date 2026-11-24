@@ -1,16 +1,16 @@
 #!/bin/sh
-# /init for cachy-pxe provisioning initrd
+# /init for cachy-pixie provisioning initrd
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 # Parse kernel cmdline for target identity (set by boot.ipxe)
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
-        cachy_pxe.mac=*)   MAC="${arg#*=}" ;;
-        cachy_pxe.host=*)  HOST="${arg#*=}" ;;
+        cachy_pixie.mac=*)   MAC="${arg#*=}" ;;
+        cachy_pixie.host=*)  HOST="${arg#*=}" ;;
     esac
 done
 HOST="${HOST:-target}"
-echo "cachy-pxe init: host=$HOST mac=$MAC"
+echo "cachy-pixie init: host=$HOST mac=$MAC"
 
 # Mount essential pseudo-filesystems
 mount -t proc proc /proc
@@ -35,7 +35,7 @@ hostname "$HOST" 2>/dev/null || true
 # Start sshd (key-only; agent pubkey was baked in at build time)
 mkdir -p /run/sshd
 /usr/sbin/sshd -D -e &
-echo "READY $IP $HOST" > /tmp/cachy-pxe-ready
+echo "READY $IP $HOST" > /tmp/cachy-pixie-ready
 echo "sshd up. Waiting for agent connection..."
 
 # Stay alive as PID 1
