@@ -22,8 +22,11 @@ DISK_G="${1:-40}"
 WORK="$PROJ/test/run"
 QDISK="$WORK/target-${DISK_G}G.qcow2"
 GUEST_IP="10.0.2.15"
+# Slirp NAT: the host cannot reach 10.0.2.15 directly — QEMU user-net only
+# exposes the guest via hostfwd, so forward host 127.0.0.1:2222 -> guest :22.
+SSH_HOST="127.0.0.1"; SSH_PORT=2222
 KF="$PROJ/agent-auth/agent_ed25519"
-SSH_OPTS=(-i "$KF" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o LogLevel=ERROR)
+SSH_OPTS=(-i "$KF" -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o LogLevel=ERROR)
 
 KVM=""
 [[ -w /dev/kvm ]] && KVM="-enable-kvm"
@@ -39,7 +42,7 @@ echo "  Guest   : $GUEST_IP (slirp)"
 qemu_base=(
     qemu-system-x86_64 $KVM -m 4G -smp 2
     -drive "file=$QDISK,format=qcow2"
-    -netdev "user,id=n0" -device virtio-net-pci,netdev=n0
+    -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-$GUEST_IP:22" -device virtio-net-pci,netdev=n0
     -nographic -serial stdio
 )
 
@@ -98,6 +101,6 @@ ssh "${SSH_OPTS[@]}" "root@$GUEST_IP" "btrfs filesystem show / | head -4"
 
 echo ""
 echo "=== FAST-LOOP TEST PASSED ==="
-echo "  Installed system is running in QEMU (pid $QPID) at root@$GUEST_IP"
-echo "  Snapshot test: ssh -i $KF root@$GUEST_IP 'snapper create -d fastloop-test'"
+echo "  Installed system is running in QEMU (pid $QPID); guest is $GUEST_IP"
+echo "  Snapshot test: ssh -i $KF -p $SSH_PORT root@$SSH_HOST 'snapper create -d fastloop-test'"
 echo "  Stop the VM:   kill $QPID    (disk kept at $QDISK)"

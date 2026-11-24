@@ -259,6 +259,28 @@ It exercises everything a real target would run (initrd → sshd → full instal
 → first boot of the installed system) with zero PXE firmware involved. Logs
 land in `test/run/` (`phase1.log`, `provision.log`, `phase2.log`).
 
+### Tier 2b — QEMU PXE boot + server kept open (no TAP, no root)
+
+```bash
+./test/qemu-pxe-boot.sh            # start the full server in the background,
+PXE-boot a QEMU guest, verify sshd, leave both running
+./test/qemu-pxe-boot.sh --install  # ...then run the FULL provision inside the VM
+./test/qemu-pxe-boot.sh --stop     # stop everything the script started
+```
+
+One command does two things:
+
+1. **Keeps the real server open** — `server/run-debug.sh` (dnsmasq DHCP+TFTP +
+   nginx HTTP) runs under `nohup`, so a real LAN machine can PXE-boot at any
+   moment while you work. Log: `test/run/server.log`.
+2. **PXE-boots QEMU** — the guest's firmware fetches `ipxe.pxe` over TFTP from
+   QEMU's slirp network (slirp ships its own DHCP+TFTP), then iPXE loads the
+   *same* `vmlinuz` + `initrd.img` our LAN server serves. This verifies the
+   iPXE→kernel→initrd→sshd chain without a TAP interface or touching /etc.
+
+The guest's sshd is reached via QEMU port-forward: `ssh -i agent-auth/agent_ed25519 -p 2222 root@127.0.0.1`.
+(Hosts can't reach slirp guests directly — only through `hostfwd`.)
+
 ### Tier 3 — Full PXE chain (highest fidelity)
 
 Tests the actual firmware boot path: NIC PXE ROM → DHCP → TFTP(ipxe.pxe) →
@@ -288,9 +310,10 @@ remove `-boot n`, and boot from disk.
 
 Containers can't PXE-boot (no firmware), so they're only useful for Tier 1
 smoke tests and for developing the scripts themselves. For any end-to-end
-verification use Tier 2 or 3 — the fast loop is close enough to real hardware
-that a pass there means the initrd, install scripts, and installed-system
-config are all sound.
+verification use Tier 2, 2b, or 3 — the fast loop is close enough to real
+hardware that a pass there means the initrd, install scripts, and
+installed-system config are all sound. (Tier 2b's slirp TFTP path does work
+inside containers, since QEMU provides the firmware + DHCP + TFTP itself.)
 
 ## Troubleshooting
 
