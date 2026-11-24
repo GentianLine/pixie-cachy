@@ -1,0 +1,22 @@
+#!ipxe
+# Served over HTTP. Passes target identity to the kernel via cmdline.
+set server ${next-server}
+set mac ${mac:hexhyp}
+set host ${hostname:-target}
+
+echo "cachy-pxe: Booting from ${server}"
+echo "  MAC : ${mac}"
+echo "  Host: ${host}"
+
+clear
+sleep 1
+
+kernel /vmlinuz \
+    initrd=/initrd.img \
+    ip=dhcp \
+    cachy_pxe.mac=${mac} \
+    cachy_pxe.host=${host} \
+    console=tty0 console=ttyS0,115200n8
+
+initrd /initrd.img
+boot

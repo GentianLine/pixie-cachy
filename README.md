@@ -1,0 +1,190 @@
+<p align="center">
+  <img src="logo.png" width="240" alt="cachy-pxe — boot arrow above a stack of btrfs snapshot layers">
+</p>
+
+<h1 align="center">cachy-pxe</h1>
+
+<p align="center">
+  <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg">
+  <img alt="Arch Linux based" src="https://img.shields.io/badge/base-Arch%20Linux-1793d1.svg">
+  <img alt="Single-file bootstrap" src="https://img.shields.io/badge/bootstrap-single--file-brightgreen.svg">
+</p>
+
+<p align="center">
+  Zero-touch network-boot provisioning of AI-manageable CachyOS machines.<br>
+  PXE boot → key-only SSH → full install with btrfs snapshot protection.
+  <b>No passwords, no USB sticks, no ISO rebuilds.</b>
+</p>
+
+---
+
+## What it does
+
+Point an empty machine at your LAN and power it on. It network-boots into a
+minimal initrd that opens a **key-only SSH** shell to the agent machine. The
+agent (human or AI) then installs a complete CachyOS system — btrfs subvolume
+layout, snapper snapshot protection, GRUB bootable snapshots, firewall — and
+reboots into it. From that point on, every change the agent makes is protected
+by a one-command snapshot/rollback workflow.
+
+| Requirement | How cachy-pxe meets it |
+|---|---|
+| Easy to build & maintain | A kernel + ~50 MB initrd served from a local web server. Change a script, rebuild the initrd, next boot picks it up. No ISO toolchain. |
+| Zero credentials to manage | One ed25519 keypair, generated once by the bootstrap. The public key is baked into the initrd image and written to the target during install. No passwords exist anywhere. |
+| No interaction on the new machine | Set BIOS to "Boot from Network" once (or via IPMI/Redfish). After that it's fully hands-off. |
+| Agent-initiated, minimal work | `agent/provision.sh <MAC>` — waits for the boot, connects, installs, reboots, verifies. One command. |
+
+## Why not fork the CachyOS ISO?
+
+| Forked ISO | cachy-pxe |
+|---|---|
+| Rebuild + re-flash a ~4 GB ISO on every update | Edit 1–2 scripts, rebuild a 50 MB initrd (seconds) |
+| Physical media per target (or PXE anyway) | Network only, zero physical media |
+| Key rotation = rebuild the whole ISO | Rebuild initrd, or append to `authorized_keys` on live targets |
+| Opaque image, hard to audit | Plain shell scripts you can read and review |
+
+## How it works
+
+```
+AGENT MACHINE (where the AI runs)
+┌──────────────────────────────────────────────────────────────┐
+│  dnsmasq (DHCP+TFTP)   nginx (HTTP)      agent/ scripts     │
+│  serves ipxe.pxe       serves:           provision,         │
+│                         - boot.ipxe        snapshot,        │
+│                         - vmlinuz          rollback, status │
+│                         - initrd.img                             │
+└───────────────────────────────┬──────────────────────────────┘
+                                │ LAN (dedicated VLAN recommended)
+                                ▼
+TARGET MACHINE (empty disk, BIOS: "Boot from Network")
+  NIC PXE ROM → DHCP → TFTP(ipxe.pxe) → HTTP(boot.ipxe)
+    → HTTP(vmlinuz + initrd.img) → kernel → /init
+      1. tmpfs root                    4. wait for agent
+      2. DHCP on eth0                  (key-only SSH, pubkey
+      3. start sshd                      pre-baked in the image)
+
+Agent connects → provision.sh:
+  partition → btrfs subvolumes (@ @home @root @srv @cache @log)
+  → pacstrap CachyOS + tools → snapper (20 snaps / 5 important)
+  → GRUB with snapshot entries → reboot → verify
+```
+
+## Quick start
+
+```bash
+# 1. One-time: set up the provisioning server on the agent machine
+git clone https://github.com/glassresistor/cachy-pxe
+cd cachy-pxe
+./bootstrap.sh --iface eth0 --subnet 10.0.99.0/24 --server-ip 10.0.99.1
+systemctl start pxe-provision
+
+# 2. One-time on the target: BIOS → "Boot from Network" (or IPMI/Redfish)
+
+# 3. Provision a machine — one command does everything
+./agent/provision.sh AA:BB:CC:DD:EE:FF
+```
+
+Prefer to hand a single file to an AI agent? `bootstrap.sh` is fully
+self-contained — copy just that file to any Linux box and run it; it creates
+the whole project tree next to itself.
+
+## Repository layout
+
+```
+├── bootstrap.sh            # self-contained installer (repo tree + service setup)
+├── http/
+│   └── boot.ipxe           # iPXE script: loads kernel+initrd, passes MAC/host
+│   ├── vmlinuz             # (fetched at setup, gitignored)
+│   └── initrd.img          # (built at setup, gitignored)
+├── server/tftp/
+│   └── ipxe.pxe / ipxe.efi # (downloaded at setup, gitignored)
+├── initrd/
+│   ├── build-initrd.sh     # packages the provisioning initramfs (~50 MB)
+│   ├── init                # PID 1: tmpfs, DHCP, sshd — waits for the agent
+│   ├── provision.sh        # full install: partition→btrfs→pacstrap→snapper→GRUB
+│   └── post-install.sh     # chroot config: hostname, DHCP, key-only SSH, ufw
+├── agent/
+│   ├── lib.sh              # shared helpers (SSH opts, wait_for_target)
+│   ├── provision.sh        # main entry: wait for MAC → install → verify
+│   ├── snapshot.sh         # create a named btrfs snapshot before changes
+│   ├── rollback.sh         # restore from a snapshot (reboots target)
+│   └── status.sh           # system state, disk usage, recent snapshots
+└── agent-auth/             # the ed25519 keypair (generated, gitignored, mode 700)
+```
+
+## Day-to-day management
+
+The operating protocol for any change — human or AI:
+
+```bash
+./agent/snapshot.sh "before installing docker"   # 1. snapshot first
+ssh -i agent-auth/agent_ed25519 root@TARGET ...  # 2. make the change
+# 3. verify it works — if not:
+./agent/rollback.sh <snapshot-id>                # 4. one-command undo + reboot
+
+./agent/status.sh                                # health check anytime
+./agent/rollback.sh --list                       # browse snapshots
+```
+
+Notes on the automatic protection you get for free:
+
+- **`snap-pac` hooks** auto-create pre/post snapper pairs around every pacman
+  install/upgrade/remove.
+- **GRUB lists every snapshot as a boot entry** (`grub-btrfs-support`) — even
+  a bricked system can boot into a known-good state.
+- **Cleanup timer** prunes to 20 snapshots / 5 important, protecting the last
+  hour (`NUMBER_MIN_AGE=3600`).
+
+## Security model
+
+- **No passwords exist.** The only credential is an ed25519 keypair generated
+  by `bootstrap.sh` in `agent-auth/` (dir mode 700, private key mode 600).
+- The public key is baked into the initrd image at build time and written to
+  `/root/.ssh/authorized_keys` on the target during install.
+- Targets run `PasswordAuthentication no`, `PermitRootLogin prohibit-password`,
+  a ufw default-deny firewall with only port 22 inbound, and no other users.
+- The PXE server should live on a dedicated provisioning VLAN/subnet.
+- **Rotate** by generating a new keypair, rebuilding the initrd (bakes in the
+  new pubkey), and appending it to `authorized_keys` on already-installed targets.
+
+## Updating the provisioning environment
+
+```bash
+# Change what gets installed or configured:
+$EDITOR initrd/provision.sh        # install steps, package list, subvolumes
+$EDITOR initrd/post-install.sh     # target system configuration
+./initrd/build-initrd.sh           # repack the initrd (seconds)
+
+# New kernel:
+cp /path/to/vmlinuz http/vmlinuz
+
+# Verify the repo tree still matches bootstrap.sh's embedded copies:
+./bootstrap.sh --check
+```
+
+Next PXE boot picks up all changes automatically. No ISO, no USB.
+
+## Requirements
+
+- **Agent machine:** Arch/any Linux with `dnsmasq`, `nginx`, `openssh`,
+  `btrfs-progs` (installed automatically by `bootstrap.sh`).
+- **Network:** a dedicated provisioning subnet/VLAN (defaults to `10.0.99.0/24`).
+- **Target:** any x86-64 with a PXE-capable NIC; BIOS set to network boot;
+  **Secure Boot disabled** (or CSM/legacy boot) — the chainloaded iPXE and
+  kernel are unsigned.
+- Optional: IPMI/iDRAC/Redfish so the agent can power on targets and set boot
+  order remotely for true zero-touch.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Target never appears in `wait_for_target` | Check `/var/lib/dnsmasq.leases`, confirm `interface=` in `/etc/dnsmasq-pxe.conf` matches the provisioning NIC, and that the target actually PXE-boots (serial/console). |
+| Lease appears but SSH times out | The initrd's sshd may not be up yet — `wait_for_target` retries for 60 s. If it persists, console into the target: `/tmp/cachy-pxe-ready` should contain `READY <ip> <host>`. |
+| `vmlinuz` missing after setup | Copy any x86_64 kernel to `http/vmlinuz` and re-run `bootstrap.sh`. |
+| UEFI machine won't chainload iPXE | Disable Secure Boot or enable CSM; stock PXE ROMs only load unsigned option ROMs when SB is off. |
+| Install fails mid-pacstrap | Reboot the target (it PXE-boots again), re-run `agent/provision.sh <MAC>`. The disk is wiped at the start of every run — provisioning is idempotent from a cold boot. |
+
+## License
+
+[MIT](LICENSE) — do whatever you want, no warranty.

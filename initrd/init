@@ -1,0 +1,42 @@
+#!/bin/sh
+# /init for cachy-pxe provisioning initrd
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+# Parse kernel cmdline for target identity (set by boot.ipxe)
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        cachy_pxe.mac=*)   MAC="${arg#*=}" ;;
+        cachy_pxe.host=*)  HOST="${arg#*=}" ;;
+    esac
+done
+HOST="${HOST:-target}"
+echo "cachy-pxe init: host=$HOST mac=$MAC"
+
+# Mount essential pseudo-filesystems
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null || true
+mount -t tmpfs tmp /tmp
+mkdir -p /run && mount -t tmpfs run /run
+
+# Bring up networking (try common interface names)
+echo "Bringing up network..."
+for iface in eth0 enp0s3 ens33 eno1 wlan0; do
+    ip link set "$iface" up 2>/dev/null
+    udhcpc -i "$iface" -q -t 10 -n 2>/dev/null && break
+done
+
+# Verify we got an IP
+IP=$(ip -4 addr show | grep -oP '(?<=inet )\d+\.\d+\.\d+\.\d+' | head -1)
+[[ -z "$IP" ]] && { echo "ERROR: no IP obtained"; exec /bin/sh; }
+echo "IP: $IP"
+hostname "$HOST" 2>/dev/null || true
+
+# Start sshd (key-only; agent pubkey was baked in at build time)
+mkdir -p /run/sshd
+/usr/sbin/sshd -D -e &
+echo "READY $IP $HOST" > /tmp/cachy-pxe-ready
+echo "sshd up. Waiting for agent connection..."
+
+# Stay alive as PID 1
+wait

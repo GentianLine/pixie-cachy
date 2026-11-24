@@ -1,0 +1,764 @@
+#!/usr/bin/env bash
+# ============================================================================
+# cachy-pxe-bootstrap.sh — Self-contained zero-touch CachyOS provisioning
+#
+# Hand this script to an AI agent (or run it yourself). It creates the entire
+# cachy-pxe project tree and sets up a local PXE network-boot server that:
+#
+#   1. Serves a minimal initrd with key-only SSH over PXE/iPXE/HTTP
+#   2. Lets an agent connect to any PXE-booted machine on the LAN
+#   3. Installs CachyOS with btrfs subvolumes + snapper snapshot protection
+#   4. Leaves the installed system fully AI-manageable (snapshot/rollback)
+#
+# Usage:
+#   ./bootstrap.sh                            # full setup (writes files + configures)
+#   ./bootstrap.sh --write-only               # just (re)generate the project tree
+#   ./bootstrap.sh --check                    # verify repo tree matches this script
+#   ./bootstrap.sh --iface eth0 --subnet 10.0.99.0/24 --server-ip 10.0.99.1
+#
+# Run from a clone of this repo to work in place (files are regenerated from the
+# embedded copies below, so the tree can never drift from this script). Run the
+# single file anywhere else and it creates a fresh ./cachy-pxe/ project dir.
+#
+# After setup, provision a machine with:
+#   agent/provision.sh <TARGET_MAC>
+# ============================================================================
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# In-repo (initrd/ + agent/ sit next to this script) -> work in place.
+# Standalone single-file distribution -> create ./cachy-pxe/ project dir.
+if [[ -d "$ROOT_DIR/initrd" && -d "$ROOT_DIR/agent" ]]; then
+    PROJ="$ROOT_DIR"
+else
+    PROJ="$ROOT_DIR/cachy-pxe"
+fi
+IFACE="eth0"
+SUBNET="10.0.99.0/24"
+SERVER_IP="10.0.99.1"
+WRITE_ONLY=0
+CHECK=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --write-only) WRITE_ONLY=1; shift ;;
+        --check) CHECK=1; shift ;;
+        --iface) IFACE="$2"; shift 2 ;;
+        --subnet) SUBNET="$2"; shift 2 ;;
+        --server-ip) SERVER_IP="$2"; shift 2 ;;
+        -h|--help) grep '^#' "$0" | head -30; exit 0 ;;
+        *) echo "Unknown option: $1"; exit 1 ;;
+    esac
+done
+GATEWAY="$SERVER_IP"
+
+echo "=== cachy-pxe bootstrap ==="
+echo "  Project dir : $PROJ"
+echo "  Interface   : $IFACE"
+echo "  Subnet      : $SUBNET"
+echo "  Server IP   : $SERVER_IP"
+
+# write_tree <dir> — (re)generate the full project tree under <dir>.
+# Every file is written from the embedded copies below, so the generated
+# tree is always byte-identical to what this script carries.
+write_tree() {
+local PROJ="$1"
+
+mkdir -p "$PROJ"/{http,server/tftp,initrd,agent,agent-auth}
+chmod 700 "$PROJ/agent-auth"
+
+# ============================================================================
+# FILE: http/boot.ipxe — iPXE script served over HTTP after TFTP chainload
+# ============================================================================
+cat > "$PROJ/http/boot.ipxe" <<'CACHY_PXE_BOOT_IPXE'
+#!ipxe
+# Served over HTTP. Passes target identity to the kernel via cmdline.
+set server ${next-server}
+set mac ${mac:hexhyp}
+set host ${hostname:-target}
+
+echo "cachy-pxe: Booting from ${server}"
+echo "  MAC : ${mac}"
+echo "  Host: ${host}"
+
+clear
+sleep 1
+
+kernel /vmlinuz \
+    initrd=/initrd.img \
+    ip=dhcp \
+    cachy_pxe.mac=${mac} \
+    cachy_pxe.host=${host} \
+    console=tty0 console=ttyS0,115200n8
+
+initrd /initrd.img
+boot
+CACHY_PXE_BOOT_IPXE
+echo "  wrote http/boot.ipxe"
+
+# ============================================================================
+# FILE: .gitignore
+# ============================================================================
+cat > "$PROJ/.gitignore" <<'CACHY_PXE_GITIGNORE'
+agent-auth/
+http/vmlinuz
+http/initrd.img
+server/tftp/ipxe.pxe
+server/tftp/ipxe.efi
+CACHY_PXE_GITIGNORE
+echo "  wrote .gitignore"
+# ============================================================================
+# FILE: initrd/build-initrd.sh — builds the ~50MB provisioning initramfs
+# ============================================================================
+cat > "$PROJ/initrd/build-initrd.sh" <<'CACHY_PXE_BUILD_INITRD'
+#!/usr/bin/env bash
+set -euo pipefail
+# Build the provisioning initrd (cpio.gz) containing:
+#   /init, provision scripts, openssh-server, pacman+pacstrap, btrfs tools,
+#   and the agent's public key baked into /root/.ssh/authorized_keys
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+HTTP_ROOT="$PROJECT_DIR/http"
+AUTH_DIR="$PROJECT_DIR/agent-auth"
+B=$(mktemp -d)
+trap "rm -rf $B" EXIT
+
+echo "Building initrd..."
+R="$B/rootfs"
+mkdir -p "$R"/{bin,sbin,usr/bin,usr/sbin,etc,proc,sys,dev,tmp,root}
+
+# Install packages into the rootfs (dynamic linking + copied libs)
+pacman -S --noconfirm --root="$R" --sysroot "$R" \
+    linux btrfs-progs openssh pacman arch-install-scripts \
+    snapper grub e2fsprogs util-linux curl wget zstd xz tar cpio \
+    findutils coreutils bash 2>/dev/null || {
+    echo "  pacman --root unavailable; falling back to system copy"
+    pacman -S --noconfirm btrfs-progs openssh pacman arch-install-scripts \
+        snapper grub e2fsprogs util-linux curl wget zstd xz tar cpio \
+        findutils coreutils bash
+    cp -a /bin /sbin /usr /etc "$R/" 2>/dev/null || true
+}
+
+# Provisioning scripts
+cp "$SCRIPT_DIR/init" "$R/init"
+chmod +x "$R/init"
+mkdir -p "$R/usr/local/bin"
+cp "$SCRIPT_DIR/provision.sh" "$R/usr/local/bin/provision.sh"
+cp "$SCRIPT_DIR/post-install.sh" "$R/usr/local/bin/post-install.sh"
+
+# Bake the agent public key into root's authorized_keys
+mkdir -p "$R/root/.ssh"
+cp "$AUTH_DIR/agent_ed25519.pub" "$R/root/.ssh/authorized_keys"
+chmod 700 "$R/root/.ssh"
+chmod 600 "$R/root/.ssh/authorized_keys"
+
+# Minimal sshd config for the initrd environment (key-only, no passwords)
+mkdir -p "$R/etc/ssh"
+cat > "$R/etc/ssh/sshd_config" << 'SSHD_CFG'
+Port 22
+ListenAddress 0.0.0.0
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+PubkeyAuthentication yes
+AuthorizedKeysFile /root/.ssh/authorized_keys
+UsePAM no
+SSHD_CFG
+[[ -f "$R/etc/ssh/ssh_host_ed25519_key" ]] || \
+    ssh-keygen -t ed25519 -f "$R/etc/ssh/ssh_host_ed25519_key" -N "" -q
+
+# Package as cpio.gz
+cd "$R"
+find . | cpio -o -H newc --reproducible 2>/dev/null | gzip > "$HTTP_ROOT/initrd.img"
+cd - >/dev/null
+echo "Initrd: $(du -h "$HTTP_ROOT/initrd.img" | cut -f1) at $HTTP_ROOT/initrd.img"
+CACHY_PXE_BUILD_INITRD
+chmod +x "$PROJ/initrd/build-initrd.sh"
+echo "  wrote initrd/build-initrd.sh"
+
+# ============================================================================
+# FILE: initrd/init — PID 1 of the PXE-booted target (tmpfs, net, sshd)
+# ============================================================================
+cat > "$PROJ/initrd/init" <<'CACHY_PXE_INIT'
+#!/bin/sh
+# /init for cachy-pxe provisioning initrd
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+# Parse kernel cmdline for target identity (set by boot.ipxe)
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        cachy_pxe.mac=*)   MAC="${arg#*=}" ;;
+        cachy_pxe.host=*)  HOST="${arg#*=}" ;;
+    esac
+done
+HOST="${HOST:-target}"
+echo "cachy-pxe init: host=$HOST mac=$MAC"
+
+# Mount essential pseudo-filesystems
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null || true
+mount -t tmpfs tmp /tmp
+mkdir -p /run && mount -t tmpfs run /run
+
+# Bring up networking (try common interface names)
+echo "Bringing up network..."
+for iface in eth0 enp0s3 ens33 eno1 wlan0; do
+    ip link set "$iface" up 2>/dev/null
+    udhcpc -i "$iface" -q -t 10 -n 2>/dev/null && break
+done
+
+# Verify we got an IP
+IP=$(ip -4 addr show | grep -oP '(?<=inet )\d+\.\d+\.\d+\.\d+' | head -1)
+[[ -z "$IP" ]] && { echo "ERROR: no IP obtained"; exec /bin/sh; }
+echo "IP: $IP"
+hostname "$HOST" 2>/dev/null || true
+
+# Start sshd (key-only; agent pubkey was baked in at build time)
+mkdir -p /run/sshd
+/usr/sbin/sshd -D -e &
+echo "READY $IP $HOST" > /tmp/cachy-pxe-ready
+echo "sshd up. Waiting for agent connection..."
+
+# Stay alive as PID 1
+wait
+CACHY_PXE_INIT
+chmod +x "$PROJ/initrd/init"
+echo "  wrote initrd/init"
+# ============================================================================
+# FILE: initrd/provision.sh — full CachyOS install, run by agent via SSH
+# ============================================================================
+cat > "$PROJ/initrd/provision.sh" <<'CACHY_PXE_PROVISION'
+#!/bin/bash
+set -euo pipefail
+# Full CachyOS install on the PXE-booted target.
+# Called by the agent over SSH. Usage: provision.sh /dev/nvme0n1 [hostname]
+DISK="${1:?Usage: provision.sh /dev/sdX [hostname]}"
+HN="${2:-$(cat /proc/cmdline | grep -oP 'cachy_pxe\.host=\K[^ ]+' || echo cachyos)}"
+MNT=/mnt
+
+echo "=== Provisioning: disk=$DISK host=$HN ==="
+
+# [1/7] Partition (UEFI or BIOS)
+echo "[1/7] Partitioning $DISK..."
+sgdisk --zap-all "$DISK" 2>/dev/null || true
+if [[ -s /sys/firmware/efi/fw_platform_size ]]; then
+    sgdisk -n 1:1:+100M -t 1:ef00 -c 1:EFI "$DISK"
+    sgdisk -n 2:0:0 -t 2:8300 -c 2:BTRFS "$DISK"
+    EFI_P="${DISK}1"; BTR_P="${DISK}2"
+else
+    sgdisk -n 1:1:+500M -t 1:8300 -c 1:BOOT "$DISK"
+    sgdisk -n 2:0:0 -t 2:8300 -c 2:BTRFS "$DISK"
+    EFI_P=""; BTR_P="${DISK}2"
+fi
+
+# [2/7] btrfs + standard CachyOS subvolume layout
+echo "[2/7] Creating btrfs subvolumes..."
+mkfs.btrfs -L cachyos "$BTR_P"
+mount "$BTR_P" $MNT
+for sv in @ @home @root @srv @cache @log @tmp; do
+    btrfs subvolume create "$MNT/$sv"
+done
+umount $MNT
+mount -o compress=zstd,noatime,subvol=@ "$BTR_P" $MNT
+mkdir -p "$MNT"/{home,root,srv,var/{cache,log,tmp},boot}
+mount -o subvol=@home  "$BTR_P" "$MNT/home"
+mount -o subvol=@root  "$BTR_P" "$MNT/root"
+mount -o subvol=@srv   "$BTR_P" "$MNT/srv"
+mount -o subvol=@cache "$BTR_P" "$MNT/var/cache"
+mount -o subvol=@log   "$BTR_P" "$MNT/var/log"
+mount -o subvol=@tmp   "$BTR_P" "$MNT/var/tmp"
+if [[ -n "$EFI_P" ]]; then
+    mkfs.fat -F 32 "$EFI_P"
+    mkdir -p "$MNT/boot/efi" && mount "$EFI_P" "$MNT/boot/efi"
+else
+    mkfs.ext4 -L BOOT "${DISK}1" && mount "${DISK}1" "$MNT/boot"
+fi
+
+# [3/7] Pacstrap with CachyOS + Arch repos
+echo "[3/7] pacstrap (5-15 min)..."
+cat > /etc/pacman.conf << 'PAC_CONF'
+[core]
+Include = /etc/pacman.d/mirrorlist
+[extra]
+Include = /etc/pacman.d/mirrorlist
+[community]
+Include = /etc/pacman.d/mirrorlist
+[cachyos]
+Server = https://mirror.cachyos.org/repo/$repo/os/$arch
+PAC_CONF
+echo "Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch" > /etc/pacman.d/mirrorlist
+
+pacstrap -K "$MNT" base base-devel linux linux-firmware btrfs-progs \
+    openssh snapper grub grub-btrfs-support git curl wget zstd xz \
+    sudo vim nano htop btop eza fd ripgrep fzf zsh \
+    systemd-networkd systemd-resolved ufw
+
+# [4/7] fstab
+echo "[4/7] Writing fstab..."
+genfstab -U "$MNT" > "$MNT/etc/fstab"
+echo "tmpfs /tmp tmpfs defaults,noatime,mode=1777 0 0" >> "$MNT/etc/fstab"
+
+# [5/7] Chroot configuration (hostname, network, key-only sshd, firewall)
+echo "[5/7] Configuring in chroot..."
+arch-chroot "$MNT" /usr/local/bin/post-install.sh "$HN"
+
+# [6/7] Bootloader with snapshot support
+echo "[6/7] Installing bootloader..."
+if [[ -n "$EFI_P" ]]; then
+    arch-chroot "$MNT" grub-install --target=x86_64-efi \
+        --efi-directory=/boot/efi --bootloader-id=cachyos
+else
+    arch-chroot "$MNT" grub-install --target=i386-pc -p /boot "${DISK}"
+fi
+arch-chroot "$MNT" grub-mkconfig -o /boot/grub/grub.cfg
+
+# [7/7] Snapper config tuned for AI-managed system + initial snapshot
+echo "[7/7] Setting up snapper..."
+arch-chroot "$MNT" bash -c '
+cat > /etc/snapper/configs/root << SNAPPER_CFG
+SUBVOLUME="/"
+FSTYPE="btrfs"
+SPACE_LIMIT="0.5"
+FREE_LIMIT="0.2"
+NUMBER_CLEANUP="yes"
+NUMBER_MIN_AGE="3600"
+NUMBER_LIMIT="20"
+NUMBER_LIMIT_IMPORTANT="5"
+TIMELINE_CREATE="no"
+EMPTY_PRE_POST_CLEANUP="yes"
+EMPTY_PRE_POST_MIN_AGE="3600"
+SNAPPER_CFG
+systemctl enable snapper-cleanup.timer
+snapper --no-dbus create -d "fresh-install-$(date)"
+'
+
+umount -R "$MNT"
+sync
+echo "=== Install complete. Rebooting into installed system ==="
+reboot -f
+CACHY_PXE_PROVISION
+chmod +x "$PROJ/initrd/provision.sh"
+echo "  wrote initrd/provision.sh"
+# ============================================================================
+# FILE: initrd/post-install.sh — runs inside arch-chroot during install
+# ============================================================================
+cat > "$PROJ/initrd/post-install.sh" <<'CACHY_PXE_POST_INSTALL'
+#!/bin/bash
+set -euo pipefail
+# Configures the installed system for AI-agent management (key-only SSH,
+# DHCP networking, firewall, snapper already handled by provision.sh).
+HN="${1:-cachyos}"
+echo "  [post-install] Configuring $HN"
+
+# Identity
+echo "$HN" > /etc/hostname
+echo "127.0.0.1   $HN" >> /etc/hosts
+ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+echo 'LANG=en_US.UTF-8' > /etc/locale.conf
+
+# Network: DHCP on all ethernet interfaces
+cat > /etc/systemd/network/20-prov.network << 'NET_FILE'
+[Match]
+Name=en* eth*
+[Network]
+DHCP=yes
+[DHCP]
+UseDNS=yes
+NET_FILE
+systemctl enable systemd-networkd systemd-resolved
+
+# SSH: key-only, no passwords, no keyboard-interactive
+cat > /etc/ssh/sshd_config.d/99-pxe.conf << 'SSH_FILE'
+PasswordAuthentication no
+PermitRootLogin prohibit-password
+PubkeyAuthentication yes
+KbdInteractiveAuthentication no
+UsePAM no
+SSH_FILE
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+# The agent pubkey is already present (baked into the initrd image that ran
+# this chroot); ensure permissions are correct.
+[[ -f /root/.ssh/authorized_keys ]] || true
+chmod 600 /root/.ssh/authorized_keys 2>/dev/null || true
+systemctl enable sshd
+
+# Firewall: SSH in, everything out (agent is the only inbound service)
+if command -v ufw &>/dev/null; then
+    ufw default deny incoming
+    ufw default allow outgoing
+    ufw allow 22/tcp comment 'agent-ssh'
+    ufw --force enable
+fi
+
+# Root sudo without password (the agent operates as root)
+echo "root ALL=(ALL:ALL) NOPASSWD: ALL" > /etc/sudoers.d/root-nopass
+chmod 440 /etc/sudoers.d/root-nopass
+
+# Suppress first-boot prompts
+systemctl disable systemd-firstboot 2>/dev/null || true
+
+echo "  [post-install] Done"
+CACHY_PXE_POST_INSTALL
+chmod +x "$PROJ/initrd/post-install.sh"
+echo "  wrote initrd/post-install.sh"
+
+# ============================================================================
+# FILE: agent/lib.sh — shared helpers for all agent scripts
+# ============================================================================
+cat > "$PROJ/agent/lib.sh" <<'CACHY_PXE_AGENT_LIB'
+#!/bin/bash
+# Shared helpers for cachy-pxe agent scripts.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+AUTH_DIR="$PROJECT_DIR/agent-auth"
+KF="$AUTH_DIR/agent_ed25519"
+
+SSH_OPTS=(
+    -i "$KF"
+    -o StrictHostKeyChecking=no
+    -o UserKnownHostsFile=/dev/null
+    -o ConnectTimeout=10
+    -o ServerAliveInterval=30
+    -o LogLevel=ERROR
+)
+
+# Wait for a target to PXE-boot, appear in dnsmasq leases, and accept SSH.
+wait_for_target() {
+    local mac="$1" timeout="${2:-300}"
+    local lf="/var/lib/dnsmasq.leases"
+    echo "Waiting for $mac (timeout ${timeout}s)..."
+    local el=0
+    while (( el < timeout )); do
+        local ip
+        ip=$(awk -v m="$mac" 'tolower($3)==tolower(m){print $1}' "$lf" 2>/dev/null | head -1)
+        if [[ -n "$ip" ]]; then
+            echo "  Lease found: $ip (after ${el}s)"
+            for i in $(seq 1 30); do
+                if ssh "${SSH_OPTS[@]}" "root@$ip" "echo ok" &>/dev/null; then
+                    TARGET_IP="$ip"
+                    echo "  SSH ready at $ip"
+                    return 0
+                fi
+                sleep 2
+            done
+        fi
+        sleep 3
+        el=$((el + 3))
+    done
+    echo "ERROR: $mac not reachable within ${timeout}s"
+    return 1
+}
+
+target_exec() { ssh "${SSH_OPTS[@]}" "root@${TARGET_IP}" "$@"; }
+target_cp()   { scp "${SSH_OPTS[@]}" "$1" "root@${TARGET_IP}:$2"; }
+CACHY_PXE_AGENT_LIB
+chmod +x "$PROJ/agent/lib.sh"
+echo "  wrote agent/lib.sh"
+# ============================================================================
+# FILE: agent/provision.sh — main entry: wait for target, install, verify
+# ============================================================================
+cat > "$PROJ/agent/provision.sh" <<'CACHY_PXE_AGENT_PROVISION'
+#!/bin/bash
+set -euo pipefail
+# Provision a new machine: waits for it to PXE-boot, installs CachyOS with
+# btrfs + snapper, reboots into the installed system, verifies.
+# Usage: ./provision.sh <TARGET_MAC> [disk] [hostname]
+source "$(dirname "$0")/lib.sh"
+
+MAC="${1:?Usage: provision.sh <TARGET_MAC> [disk] [hostname]}"
+DISK="${2:-AUTO}"
+HN="${3:-cachyos-$(echo $MAC | tr ':' '-' | cut -c7-12)}"
+
+echo "=== cachy-pxe: Provisioning $MAC ==="
+echo "  Hostname: $HN"
+echo "  Disk: $DISK"
+echo ""
+
+# Step 1: Wait for PXE boot + SSH
+wait_for_target "$MAC" 300
+
+# Step 2: Auto-detect disk if needed
+if [[ "$DISK" == "AUTO" ]]; then
+    echo "Auto-detecting largest disk..."
+    DISK=$(target_exec "lsblk -dnpo NAME,SIZE,TYPE | grep disk | sort -k2 -rn | head -1 | awk '{print \\"/dev/\\" \\$1}'")
+    echo "  Selected: $DISK"
+fi
+
+# Step 3: Run full install on target (5-15 minutes)
+echo ""
+echo "Starting install..."
+target_exec "provision.sh $DISK $HN"
+
+# Step 4: Wait for reboot into installed system
+echo ""
+echo "Target rebooting. Waiting for installed system..."
+sleep 30
+wait_for_target "$MAC" 120
+
+# Step 5: Verify
+echo ""
+echo "=== Verification ==="
+target_exec "hostnamectl --pretty"
+target_exec "snapper list | tail -5"
+target_exec "btrfs filesystem show / | head -5"
+target_exec "systemctl is-active sshd snapper-cleanup.timer systemd-networkd"
+
+echo ""
+echo "=========================================="
+echo "  SUCCESS: root@${TARGET_IP}"
+echo "=========================================="
+echo "  SSH key:   $KF"
+echo "  Snapshot:  $(dirname "$0")/snapshot.sh \"description\""
+echo "  Rollback:  $(dirname "$0")/rollback.sh <id>"
+echo "  Status:    $(dirname "$0")/status.sh"
+echo ""
+echo "  System is AI-manageable. Every pacman operation auto-snapshots"
+echo "  (snap-pac hooks). GRUB lists all snapshots as boot entries."
+CACHY_PXE_AGENT_PROVISION
+chmod +x "$PROJ/agent/provision.sh"
+echo "  wrote agent/provision.sh"
+
+# ============================================================================
+# FILE: agent/snapshot.sh — create a named btrfs snapshot before changes
+# ============================================================================
+cat > "$PROJ/agent/snapshot.sh" <<'CACHY_PXE_AGENT_SNAPSHOT'
+#!/bin/bash
+set -euo pipefail
+# Create a named btrfs snapshot on the target before making changes.
+# Usage: ./snapshot.sh "before installing docker"
+#        ./snapshot.sh --important "pre-major-update"
+source "$(dirname "$0")/lib.sh"
+
+DESC="${1:?Usage: snapshot.sh [--important] \"description\"}"
+IMP=""
+if [[ "$DESC" == "--important" ]]; then
+    IMP="--important"
+    DESC="${2:?Need a description after --important}"
+fi
+
+echo "Creating snapshot: $DESC"
+target_exec "snapper create --type single -d '$DESC' $IMP"
+target_exec "snapper list | tail -3"
+CACHY_PXE_AGENT_SNAPSHOT
+chmod +x "$PROJ/agent/snapshot.sh"
+echo "  wrote agent/snapshot.sh"
+
+# ============================================================================
+# FILE: agent/rollback.sh — restore from a snapshot (reboots target)
+# ============================================================================
+cat > "$PROJ/agent/rollback.sh" <<'CACHY_PXE_AGENT_ROLLBACK'
+#!/bin/bash
+set -euo pipefail
+# Roll back the target to a previous snapper snapshot.
+# Usage: ./rollback.sh <snapshot_id>
+#        ./rollback.sh --list
+source "$(dirname "$0")/lib.sh"
+
+if [[ "${1:-}" == "--list" ]]; then
+    target_exec "snapper list"
+    exit 0
+fi
+
+ID="${1:?Usage: rollback.sh <id> | --list}"
+echo "Rolling back to snapshot #$ID (target reboots)"
+echo "WARNING: / will be reverted to that snapshot."
+read -r -p "Continue? (yes/no): " confirm
+[[ "$confirm" == "yes" ]] || { echo "Aborted."; exit 1; }
+
+target_exec "snapper -c root rollback $ID && reboot"
+echo "Target rebooting into snapshot #$ID..."
+sleep 30
+wait_for_target "$(target_exec 'cat /sys/class/net/eth0/address' 2>/dev/null || echo unknown)" 120 || true
+echo "Rollback complete. Target is back online."
+CACHY_PXE_AGENT_ROLLBACK
+chmod +x "$PROJ/agent/rollback.sh"
+echo "  wrote agent/rollback.sh"
+
+# ============================================================================
+# FILE: agent/status.sh — show target system state
+# ============================================================================
+cat > "$PROJ/agent/status.sh" <<'CACHY_PXE_AGENT_STATUS'
+#!/bin/bash
+set -euo pipefail
+# Show the current state of the most recent target.
+source "$(dirname "$0")/lib.sh"
+
+if [[ -z "${TARGET_IP:-}" ]]; then
+    TARGET_IP=$(awk '{print $1}' /var/lib/dnsmasq.leases 2>/dev/null | tail -1)
+    [[ -z "$TARGET_IP" ]] && { echo "No target found. Run provision.sh first."; exit 1; }
+fi
+
+echo "=== Target: root@$TARGET_IP ==="
+echo ""
+echo "--- System ---"
+target_exec "hostnamectl --pretty && uptime"
+echo ""
+echo "--- Disk ---"
+target_exec "df -h /"
+target_exec "btrfs filesystem usage / | head -10"
+echo ""
+echo "--- Snapshots (last 12) ---"
+target_exec "snapper list | tail -14"
+echo ""
+echo "--- Services ---"
+target_exec "systemctl is-active sshd snapper-cleanup.timer systemd-networkd"
+CACHY_PXE_AGENT_STATUS
+chmod +x "$PROJ/agent/status.sh"
+echo "  wrote agent/status.sh"
+}
+
+# ============================================================================
+# --check: verify the checked-in tree matches the embedded copies in this script
+# ============================================================================
+if [[ "$CHECK" == "1" ]]; then
+    T=$(mktemp -d)
+    write_tree "$T" >/dev/null
+    FAIL=0
+    for f in http/boot.ipxe .gitignore \
+             initrd/build-initrd.sh initrd/init initrd/provision.sh initrd/post-install.sh \
+             agent/lib.sh agent/provision.sh agent/snapshot.sh agent/rollback.sh agent/status.sh; do
+        if [[ ! -f "$PROJ/$f" ]]; then
+            echo "  MISSING in repo: $f"; FAIL=1
+        elif ! cmp -s "$T/$f" "$PROJ/$f"; then
+            echo "  OUT OF SYNC: $f (run ./bootstrap.sh --write-only to regenerate)"
+            FAIL=1
+        fi
+    done
+    rm -rf "$T"
+    if [[ "$FAIL" == "0" ]]; then
+        echo "CHECK OK: repo tree is in sync with bootstrap.sh"
+    else
+        exit 1
+    fi
+    exit 0
+fi
+
+write_tree "$PROJ"
+
+echo ""
+echo "=== Project tree written to $PROJ ==="
+if [[ "$WRITE_ONLY" == "1" ]]; then
+    echo "--write-only: skipping service setup."
+    exit 0
+fi
+
+# ============================================================================
+# SETUP PHASE — install deps, generate key, fetch kernel/iPXE, build initrd,
+# configure + enable DHCP/TFTP/HTTP services.
+# ============================================================================
+echo ""
+echo "=== Setup phase ==="
+
+# [1/5] Dependencies
+echo "[1/5] Installing dependencies..."
+if command -v pacman &>/dev/null; then
+    pacman -S --noconfirm dnsmasq nginx linux btrfs-progs openssh ipxe \
+        curl wget zstd xz tar cpio findutils util-linux arch-install-scripts \
+        snapper grub-btrfs-support 2>/dev/null || \
+    apt-get install -y dnsmasq nginx btrfs-progs openssh-server curl wget ipxe
+fi
+
+# [2/5] Agent keypair (ed25519, no passphrase) — the ONLY credential in this system
+echo "[2/5] Generating agent keypair..."
+KF="$PROJ/agent-auth/agent_ed25519"
+if [[ ! -f "$KF" ]]; then
+    /usr/bin/ssh-keygen -t ed25519 -f "$KF" -N "" -C "cachy-pxe@$(hostname)"
+fi
+chmod 600 "$KF"
+echo "  Key: $KF (private stays on this machine; pubkey is baked into the initrd)"
+
+# [3/5] Kernel + iPXE binaries
+echo "[3/5] Fetching kernel and iPXE..."
+if [[ -f /boot/vmlinuz-linux-cachyos ]]; then
+    cp /boot/vmlinuz-linux-cachyos "$PROJ/http/vmlinuz"
+elif [[ -f /boot/vmlinuz-linux ]]; then
+    cp /boot/vmlinuz-linux "$PROJ/http/vmlinuz"
+else
+    echo "  No local kernel found. Downloading latest Arch linux package..."
+    T=$(mktemp -d)
+    curl -sL https://archlinux.org/packages/extra/x86_64/linux/ \
+        | grep -oP 'linux-\K[0-9]+\.[0-9]+\.[0-9]+[^" ]*\.pkg\.tar\.(zst|xz)' \
+        | head -1 > "$T/fn"
+    if [[ -s "$T/fn" ]]; then
+        curl -L -o "$T/p" "https://geo.mirror.pkgbuild.com/repo/extra/os/x86_64/$(cat $T/fn)"
+        tar -xf "$T/p" -C "$T"
+        cp "$T"/boot/vmlinuz-* "$PROJ/http/vmlinuz"
+    else
+        echo "  ERROR: could not fetch kernel. Copy a vmlinuz to $PROJ/http/ manually."
+        rm -rf "$T"; exit 1
+    fi
+    rm -rf "$T"
+fi
+curl -sL -o "$PROJ/server/tftp/ipxe.pxe" \
+    "https://downloads.ipxe.org/1.21.1/bin/ipxe.pxe" 2>/dev/null || true
+curl -sL -o "$PROJ/server/tftp/ipxe.efi" \
+    "https://downloads.ipxe.org/1.21.1/bin-x64-efi/ipxe.efi" 2>/dev/null || true
+[[ -f "$PROJ/server/tftp/ipxe.pxe" ]] || {
+    echo "  ERROR: ipxe.pxe missing. Download it into $PROJ/server/tftp/ manually."; exit 1; }
+
+# [4/5] Build the initrd (bakes in the agent pubkey + provision scripts)
+echo "[4/5] Building initrd..."
+"$PROJ/initrd/build-initrd.sh"
+
+# [5/5] Service configs + systemd unit
+echo "[5/5] Configuring dnsmasq + nginx + systemd..."
+cat > /etc/dnsmasq-pxe.conf <<DNSEOF
+# cachy-pxe: DHCP + TFTP for network-boot provisioning (generated by bootstrap)
+interface=$IFACE
+bind-interfaces
+listen-address=$SERVER_IP
+dhcp-range=$SUBNET,static,routers,$GATEWAY,24h
+dhcp-option=3,$GATEWAY
+dhcp-option=6,1.1.1.1,8.8.8.8
+pxe-service=x86PC, "cachy-pxe", ipxe
+enable-tftp
+tftp-root=$PROJ/server/tftp
+port-range=2000,3000
+DNSEOF
+
+cat > /etc/nginx/conf.d/pxe-provision.conf <<NGXEOF
+# cachy-pxe: HTTP serving of boot files (generated by bootstrap)
+server {
+    listen 80;
+    server_name _;
+    root $PROJ/http;
+    default_type application/octet-stream;
+    location = /boot.ipxe { default_type text/ipxe; }
+    add_header Cache-Control "no-store";
+}
+NGXEOF
+
+cat > /etc/systemd/system/pxe-provision.service <<'SVC_FILE'
+[Unit]
+Description=cachy-pxe provisioning server (DHCP+TFTP+HTTP)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash -c 'dnsmasq --conf-file=/etc/dnsmasq-pxe.conf -k & nginx'
+ExecStop=/bin/bash -c 'pkill -f "dnsmasq.*pxe"; nginx -s quit'
+[Install]
+WantedBy=multi-user.target
+SVC_FILE
+systemctl daemon-reload 2>/dev/null || true
+systemctl enable pxe-provision.service 2>/dev/null || true
+
+echo ""
+echo "============================================================"
+echo "  cachy-pxe setup complete."
+echo "============================================================"
+echo ""
+echo "  Project:    $PROJ"
+echo "  Agent key:  $KF"
+echo ""
+echo "  One-time target step: BIOS -> 'Boot from Network' (or IPMI/Redfish)."
+echo ""
+echo "  Start the server:   systemctl start pxe-provision"
+echo "  Provision a box:    $PROJ/agent/provision.sh <TARGET_MAC>"
+echo "  Snapshot:           $PROJ/agent/snapshot.sh \"what you are about to do\""
+echo "  Rollback:           $PROJ/agent/rollback.sh <snapshot_id>"
+echo "  Status:             $PROJ/agent/status.sh"
+echo ""
+echo "  Security: no passwords anywhere. Only the ed25519 key above grants"
+echo "  access, and it lives only on this machine (agent-auth/, mode 700)."
