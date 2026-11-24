@@ -9,7 +9,7 @@ MAC="${1:?Usage: provision.sh <TARGET_MAC> [disk] [hostname]}"
 DISK="${2:-AUTO}"
 HN="${3:-cachyos-$(echo $MAC | tr ':' '-' | cut -c7-12)}"
 
-echo "=== cachy-pixie: Provisioning $MAC ==="
+echo "=== pixie-cachy: Provisioning $MAC ==="
 echo "  Hostname: $HN"
 echo "  Disk: $DISK"
 echo ""

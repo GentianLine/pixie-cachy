@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared helpers for cachy-pixie agent scripts.
+# Shared helpers for pixie-cachy agent scripts.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 AUTH_DIR="$PROJECT_DIR/agent-auth"

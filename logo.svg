@@ -1,18 +1,49 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- cachy-pixie logo: boot arrow rising above a stack of btrfs COW snapshot layers -->
+  <!-- pixie-cachy logo: a hidden pixie (winged boot arrow) rising above a
+       stack of btrfs COW snapshot layers -->
+  <defs>
+    <!-- satin gradient: white sheen on top, fading to translucent sky blue -->
+    <linearGradient id="wingGrad" x1="0" y1="58" x2="0" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0"   stop-color="#FFFFFF" stop-opacity="0.97"/>
+      <stop offset="0.5" stop-color="#DBF0FD" stop-opacity="0.86"/>
+      <stop offset="1"   stop-color="#7DD3FC" stop-opacity="0.47"/>
+    </linearGradient>
+    <filter id="wingGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+  </defs>
+
   <rect x="8" y="8" width="496" height="496" rx="104" fill="#0F172A" stroke="#1E293B" stroke-width="3"/>
+
+  <!-- soft glow behind the wings -->
+  <g filter="url(#wingGlow)" opacity="0.5">
+    <ellipse cx="204" cy="105" rx="64" ry="47" fill="#94E9FF"/>
+    <ellipse cx="308" cy="105" rx="64" ry="47" fill="#94E9FF"/>
+  </g>
+
+  <!-- fairy wings: two rounded satin lobes per side -->
+  <g stroke="#BAE6FD" stroke-opacity="0.4" stroke-width="2">
+    <ellipse cx="194" cy="96"  rx="46" ry="29" transform="rotate(35 194 96)"  fill="url(#wingGrad)"/>
+    <ellipse cx="214" cy="128" rx="34" ry="22" transform="rotate(20 214 128)" fill="url(#wingGrad)"/>
+    <ellipse cx="318" cy="96"  rx="46" ry="29" transform="rotate(-35 318 96)" fill="url(#wingGrad)"/>
+    <ellipse cx="298" cy="128" rx="34" ry="22" transform="rotate(-20 298 128)" fill="url(#wingGrad)"/>
+  </g>
+
   <!-- boot arrow -->
   <polygon points="256,44 206,108 306,108" fill="#F8FAFC"/>
   <rect x="234" y="108" width="44" height="32" rx="8" fill="#F8FAFC"/>
+
   <!-- snapshot layers (top = newest) -->
   <rect x="112" y="176" width="288" height="62" rx="20" fill="#22D3EE"/>
   <rect x="112" y="252" width="288" height="62" rx="20" fill="#0891B2"/>
   <rect x="112" y="328" width="288" height="62" rx="20" fill="#0E7490"/>
+
   <!-- network node dots -->
   <circle cx="143" cy="207" r="9" fill="#0F172A" opacity="0.78"/>
   <circle cx="143" cy="283" r="9" fill="#0F172A" opacity="0.78"/>
   <circle cx="143" cy="359" r="9" fill="#0F172A" opacity="0.78"/>
+
   <!-- wordmark -->
   <text x="256" y="464" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif"
-        font-weight="bold" font-size="56" fill="#E2E8F0">cachy-pixie</text>
+        font-weight="bold" font-size="56" fill="#E2E8F0">pixie-cachy</text>
 </svg>

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="logo.png" width="240" alt="cachy-pixie — boot arrow above a stack of btrfs snapshot layers">
+  <img src="logo.png" width="240" alt="pixie-cachy — a winged boot arrow rising above a stack of btrfs snapshot layers">
 </p>
 
-<h1 align="center">cachy-pixie</h1>
+<h1 align="center">pixie-cachy</h1>
 
 <p align="center">
   <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg">
@@ -18,6 +18,16 @@
 
 ---
 
+## The name
+
+*Pixie* — the little sprite that does the work while you sleep. *Cachy* — from
+French **caché**, “hidden.” A hidden pixie: no USB stick, no console, no hands
+on the keyboard. It flies over your LAN and leaves a fully-managed CachyOS
+machine behind.
+
+(And yes, PXE has always been pronounced *“pixie”* — the name just finally
+catched up with the sound.)
+
 ## What it does
 
 Point an empty machine at your LAN and power it on. It network-boots into a
@@ -27,7 +37,7 @@ layout, snapper snapshot protection, GRUB bootable snapshots, firewall — and
 reboots into it. From that point on, every change the agent makes is protected
 by a one-command snapshot/rollback workflow.
 
-| Requirement | How cachy-pixie meets it |
+| Requirement | How pixie-cachy meets it |
 |---|---|
 | Easy to build & maintain | A kernel + ~50 MB initrd served from a local web server. Change a script, rebuild the initrd, next boot picks it up. No ISO toolchain. |
 | Zero credentials to manage | One ed25519 keypair, generated once by the bootstrap. The public key is baked into the initrd image and written to the target during install. No passwords exist anywhere. |
@@ -44,10 +54,10 @@ NIC. Every forked ISO quietly assumes someone already got past that gap by
 hand: a USB stick, a KVM console, an ISO mount. Forking CachyOS moves the
 problem into a 4 GB image instead of solving it.
 
-cachy-pixie attacks the gap itself: 50 MB of initrd, one key, zero hands on
+pixie-cachy attacks the gap itself: 50 MB of initrd, one key, zero hands on
 the keyboard.
 
-| Forked ISO | cachy-pixie |
+| Forked ISO | pixie-cachy |
 |---|---|
 | Rebuild + re-flash a ~4 GB ISO on every update | Edit 1–2 scripts, rebuild a 50 MB initrd (seconds) |
 | Physical media per target (or PXE anyway) | Network only, zero physical media |
@@ -98,8 +108,8 @@ Agent connects → provision.sh:
 
 ```bash
 # 1. One-time: set up the provisioning server on the agent machine
-git clone https://github.com/glassresistor/cachy-pixie
-cd cachy-pixie
+git clone https://github.com/glassresistor/pixie-cachy
+cd pixie-cachy
 ./bootstrap.sh --iface eth0 --subnet 10.0.99.0/24 --server-ip 10.0.99.1
 systemctl start pxe-provision
 
@@ -205,7 +215,7 @@ Next PXE boot picks up all changes automatically. No ISO, no USB.
 | Symptom | Fix |
 |---|---|
 | Target never appears in `wait_for_target` | Check `/var/lib/dnsmasq.leases`, confirm `interface=` in `/etc/dnsmasq-pxe.conf` matches the provisioning NIC, and that the target actually PXE-boots (serial/console). |
-| Lease appears but SSH times out | The initrd's sshd may not be up yet — `wait_for_target` retries for 60 s. If it persists, console into the target: `/tmp/cachy-pixie-ready` should contain `READY <ip> <host>`. |
+| Lease appears but SSH times out | The initrd's sshd may not be up yet — `wait_for_target` retries for 60 s. If it persists, console into the target: `/tmp/pixie-cachy-ready` should contain `READY <ip> <host>`. |
 | `vmlinuz` missing after setup | Copy any x86_64 kernel to `http/vmlinuz` and re-run `bootstrap.sh`. |
 | UEFI machine won't chainload iPXE | Disable Secure Boot or enable CSM; stock PXE ROMs only load unsigned option ROMs when SB is off. |
 | Install fails mid-pacstrap | Reboot the target (it PXE-boots again), re-run `agent/provision.sh <MAC>`. The disk is wiped at the start of every run — provisioning is idempotent from a cold boot. |

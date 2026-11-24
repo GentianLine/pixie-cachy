@@ -4,7 +4,7 @@ set server ${next-server}
 set mac ${mac:hexhyp}
 set host ${hostname:-target}
 
-echo "cachy-pixie: Booting from ${server}"
+echo "pixie-cachy: Booting from ${server}"
 echo "  MAC : ${mac}"
 echo "  Host: ${host}"
 
