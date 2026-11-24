@@ -874,42 +874,35 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 
 # --- kernel ---------------------------------------------------------------
-# Prefer any locally installed kernel (CachyOS variants, LTS, etc.) over downloading.
-KERN=$(ls /boot/vmlinuz-linux-cachyos* /boot/vmlinuz-linux* 2>/dev/null | head -1)
-if [[ -n "$KERN" ]]; then
-    echo "  Using local kernel: $KERN"
-    cp "$KERN" "$PROJ/http/vmlinuz"
-else
-    echo "  No local kernel in /boot. Downloading the Arch 'linux' package (~80 MB; takes a minute) ..."
-    # The kernel pkgbase is in 'core' (it used to be in 'extra'); try both.
-    DL=""
-    KVER=$(pacman -Si linux 2>/dev/null | awk '/^Version/{print $2}')
-    if [[ -n "$KVER" ]]; then
-        for repo in core extra; do
-            for ext in zst xz; do
-                if mirror_get "$repo" "linux-${KVER}-x86_64.pkg.tar.${ext}" "$T/kpkg"; then
-                    DL="$T/kpkg"; break 2
-                fi
-            done
-        done
-    fi
-    if [[ -z "$DL" ]]; then
-        echo "  (pacman version lookup unavailable — scanning mirror listings...)"
-        for repo in core extra; do
-            FN=$(latest_pkg "$repo" 'linux-[0-9][^" ]*x86_64\.pkg\.tar\.(zst|xz)') || continue
-            if [[ -n "$FN" ]] && mirror_get "$repo" "$FN" "$T/kpkg"; then
-                DL="$T/kpkg"; break
+# Always download fresh from a mirror. We STREAM the package (curl | decompress
+# | tar) and extract ONLY vmlinuz to stdout — the ~90 MB package is never written
+# to disk, so no per-file size cap is hit.
+echo "  Downloading the Arch 'linux' kernel from a mirror (streaming, ~1 min)..."
+KERN_OK=0
+for repo in core extra; do
+    FN=$(latest_pkg "$repo" 'linux-[0-9][^" ]*x86_64\.pkg\.tar\.(zst|xz)') || continue
+    [[ -n "$FN" ]] || continue
+    case "$FN" in
+        *.zst) DCMD="zstd -dc" ;;
+        *.xz)  DCMD="xz -dc" ;;
+        *)     continue ;;
+    esac
+    for m in "${MIRRORS[@]}"; do
+        base="${m//\$repo/$repo}"; base="${base//\$arch/x86_64}"
+        echo "    trying $base/$FN"
+        if curl -fsSL --retry 2 --max-time 300 "$base/$FN" | eval "$DCMD" \
+             | tar -xO --wildcards 'boot/vmlinuz-linux*' > "$PROJ/http/vmlinuz"; then
+            if [[ -s "$PROJ/http/vmlinuz" ]]; then
+                echo "  Kernel: $PROJ/http/vmlinuz ($(du -h "$PROJ/http/vmlinuz" | cut -f1))"
+                KERN_OK=1
+                break 2
             fi
-        done
-    fi
-    if [[ -z "$DL" ]]; then
-        echo "  ERROR: could not download the linux kernel package from any mirror."
-        echo "  Copy any x86_64 vmlinuz to $PROJ/http/vmlinuz manually, then re-run."; exit 1
-    fi
-    tar -xf "$DL" -C "$T" || { echo "  ERROR: kernel package is corrupt/truncated. Re-run $0 --prepare to re-download."; exit 1; }
-    cp "$(ls "$T"/boot/vmlinuz-linux* 2>/dev/null | head -1)" "$PROJ/http/vmlinuz" || {
-        echo "  ERROR: no vmlinuz found inside the kernel package."; exit 1; }
-    echo "  Kernel: $PROJ/http/vmlinuz"
+        fi
+    done
+done
+if [[ "$KERN_OK" != "1" ]]; then
+    echo "  ERROR: could not download + extract vmlinuz from any mirror."
+    echo "  Copy any x86_64 vmlinuz to $PROJ/http/vmlinuz manually, then re-run."; exit 1
 fi
 
 # --- iPXE ------------------------------------------------------------------
