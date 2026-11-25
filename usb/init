@@ -12,14 +12,17 @@ echo "pixie-cachy USB init"
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null || true
-# Load storage drivers so the target disk is visible (modules ship in the
-# rootfs via the linux package)
-for m in usb_storage uas sd_mod nvme nvme_core ahci mpt3fus; do
+# Load storage + virtio drivers so target disk and NIC are visible
+# (modules ship in the rootfs; built-ins make modprobe a no-op)
+for m in usb_storage uas sd_mod nvme nvme_core ahci mpt3fus ata_piix \
+         virtio_pci virtio_blk virtio_net e1000 ne2k-pci pcnet32; do
     modprobe "$m" 2>/dev/null || true
 done
 mount -t tmpfs tmp /tmp
 mkdir -p /run && mount -t tmpfs run /run
 mkdir -p /media /var/log
+echo "cmdline: $(cat /proc/cmdline)"
+echo "pci devices: $(ls /sys/bus/pci/devices 2>/dev/null | tr '\n' ' ')"
 
 # ---------------------------------------------------------------------------
 # Find and mount the boot medium (ISO9660 partition of a dd'd stick, or CD)
@@ -88,7 +91,7 @@ for i in eth0 enp0s3 ens33 eno1 ens18 wlan0; do
     ip link show "$i" &>/dev/null && { IFACE="$i"; break; }
 done
 if [[ -z "$IFACE" ]]; then
-    echo "WARNING: no network interface found"
+    echo "WARNING: no network interface found (have: $(ls /sys/class/net 2>/dev/null | tr '\n' ' '))"
 else
     ip link set "$IFACE" up 2>/dev/null
     if [[ "$NET" == static ]]; then
@@ -118,6 +121,11 @@ if [[ -f /root/.ssh/authorized_keys ]]; then
     [[ -n "$PUB" ]] && echo "$PUB" >> /root/.ssh/authorized_keys
 fi
 chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys 2>/dev/null || true
+# Fix ownership: ISO files are owned by the build user, sshd requires root-owned
+chown 0:0 /usr/share/empty.sshd 2>/dev/null || true
+chown -R 0:0 /etc/ssh 2>/dev/null || true
+chown 0:0 /root 2>/dev/null || true
+chown 0:0 /root/.ssh /root/.ssh/authorized_keys 2>/dev/null || true
 SSHD=""
 for c in /usr/sbin/sshd /usr/bin/sshd; do
     [[ -x "$c" ]] && { SSHD="$c"; break; }

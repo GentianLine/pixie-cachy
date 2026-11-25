@@ -1,0 +1,13 @@
+# pixie.conf for the local-agent conversation test (QEMU + mock LLM).
+# agent=local: the machine runs its own agent; llm_base_url points at the
+# host's mock server via slirp (guest reaches the host at 10.0.2.2).
+hostname = target-01
+disk = auto
+net = static
+ip = 10.0.2.15/24
+gw = 10.0.2.2
+dns = 10.0.2.3
+agent = local
+llm_base_url = http://10.0.2.2:8901/v1
+llm_api_key = test-key
+llm_model = mock

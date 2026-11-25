@@ -94,9 +94,14 @@ for turn in $(seq 1 "$MAX_TURNS"); do
     if [[ -z "$content" ]]; then log "empty/invalid reply: $(echo "$resp" | head -c 300)"; continue; fi
     log "model: $content"
 
-    # Extract the JSON object (tolerate ```json fences)
-    obj=$(printf '%s' "$content" | sed -n 's/^\`*\(json\)*\`*//p' | jq -c '.' 2>/dev/null) \
-      || obj=$(printf '%s' "$content" | tr -d '\`' | jq -c '.' 2>/dev/null) || obj=""
+    # Extract the JSON object. Primary: parse the content as-is (the agent is
+    # told to reply with ONLY one JSON object). Fallback: strip ```json fence
+    # lines, then retry. Note: jq exits 0 on EMPTY input, so detect failure by
+    # checking for an empty result, not by exit code.
+    obj=$(printf '%s' "$content" | jq -c '.' 2>/dev/null) || obj=""
+    if [[ -z "$obj" ]]; then
+        obj=$(printf '%s' "$content" | sed '/^[[:space:]]*```/d' | jq -c '.' 2>/dev/null) || obj=""
+    fi
     if [[ -z "$obj" ]]; then
         append_msg user "Your reply was not valid JSON. Reply again with ONLY the JSON object."
         continue

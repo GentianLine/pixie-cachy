@@ -36,7 +36,7 @@ command -v grub-mkrescue >/dev/null || { echo "ERROR: install grub (provides gru
 B=$(mktemp -d)
 trap 'rm -rf "$B"' EXIT
 R="$B/rootfs"
-mkdir -p "$R"/{usr/bin,usr/sbin,etc,proc,sys,dev,tmp,root,media,var/log,run}
+mkdir -p "$R"/{usr/bin,usr/sbin,etc,proc,sys,dev,tmp,root,media,mnt,var/log,run}
 # Arch moved everything to /usr; kmod's modprobe still looks in /lib/modules
 for l in lib:usr/lib bin:usr/bin sbin:usr/sbin; do
     ln -s "${l#*:}" "$R/${l%%:*}"
@@ -48,7 +48,7 @@ done
 populate_pacman() {
     # Root: install the package set directly into the rootfs
     local PKGS=(btrfs-progs gptfdisk openssh pacman arch-install-scripts iproute2 jq \
-                e2fsprogs util-linux curl wget zstd xz tar cpio findutils coreutils bash)
+                e2fsprogs util-linux curl wget zstd xz tar cpio findutils coreutils bash busybox)
     if [[ ${PIXIE_SLIM:-0} != 1 ]]; then
         local KPKG
         KPKG=$(pacman -Qq 2>/dev/null | grep -E '^linux' | head -1 || true)
@@ -65,15 +65,16 @@ populate_closure() {
     local manifest="$B/manifest"
     : > "$manifest"
     local NAMES=(sh bash mount umount mkdir cp mv rm ls cat sed grep awk find \
-                 date hostname sync timeout sleep chmod touch head tail wc tr cut \
-                 sort uniq mktemp dd blkid losetup ip sshd ssh-keygen curl wget jq \
-                 mkfs.btrfs btrfs sgdisk mkfs.ext4 pacman pacstrap arch-chroot \
-                 genfstab tar cpio zstd xz gzip)
+                 date hostname sync timeout sleep chmod chown touch head tail wc tr cut \
+                 uname tee seq \
+                 sort uniq mktemp dd blkid blockdev losetup lsblk sfdisk ip modprobe depmod sshd ssh-keygen \
+                 curl wget jq mkfs.btrfs btrfs sgdisk mkfs.ext4 pacman pacstrap \
+                 arch-chroot genfstab tar cpio zstd xz gzip)
     local queue=() n p rp lib
     for n in "${NAMES[@]}"; do
-        # sbin first: non-interactive PATH often lacks /usr/sbin
+        # usr/bin first: guest PATH includes /usr/bin but not always /usr/sbin
         p=""
-        for cand in "/usr/sbin/$n" "/usr/bin/$n"; do
+        for cand in "/usr/bin/$n" "/usr/sbin/$n"; do
             [[ -e "$cand" ]] && { p="$cand"; break; }
         done
         [[ -z "$p" ]] && p=$(command -v "$n" 2>/dev/null || true)
@@ -110,13 +111,76 @@ populate_closure() {
             [[ -n "$lib" ]] && queue+=("$lib")
         done < <(ldd "$rp" 2>/dev/null | awk '/=>/{print $3}' | grep -v 'not found' || true)
     done
-    # Kernel modules (skip in slim builds): lets init modprobe storage drivers
+    # Replace host glibc (CachyOS builds may embed unconditional AVX-512 in
+    # ld-linux) with standard Arch glibc if cached at usb/.glibc-safe/
+    local SAFE_GLIBC="$SCRIPT_DIR/.glibc-safe"
+    if [[ -f "$SAFE_GLIBC/ld-linux-x86-64.so.2" ]]; then
+        cp -f "$SAFE_GLIBC/ld-linux-x86-64.so.2" "$R/lib64/ld-linux-x86-64.so.2"
+        cp -f "$SAFE_GLIBC/libc.so.6" "$R/usr/lib/libc.so.6"
+        echo "  (using standard glibc ld-linux + libc)"
+    fi
+    # OpenSSH helper binaries (sshd execs these; not found via ldd)
+    if [[ -d /usr/lib/ssh ]]; then
+        mkdir -p "$R/usr/lib/ssh"
+        for hb in sshd-session sshd-auth sftp-server ssh-sk-helper; do
+            if [[ -f "/usr/lib/ssh/$hb" ]]; then
+                cp -p "/usr/lib/ssh/$hb" "$R/usr/lib/ssh/$hb"
+                # Resolve their shared library deps into the rootfs too
+                while IFS= read -r lib; do
+                    [[ -n "$lib" && -f "$lib" ]] || continue
+                    mkdir -p "$R/$(dirname "$lib")"
+                    cp -p "$lib" "$R/$lib" 2>/dev/null || true
+                done < <(ldd "/usr/lib/ssh/$hb" 2>/dev/null | awk '/=>/{print $3}' | grep -v 'not found' || true)
+            fi
+        done
+        echo "  (sshd helpers: $(ls "$R/usr/lib/ssh" | tr '\n' ' '))"
+    fi
+    # DHCP client: without udhcpc/dhcpcd on the host, use busybox-static
+    # (cached at usb/.busybox.pkg.tar.zst; fetched best-effort from a mirror)
+    if ! command -v udhcpc >/dev/null 2>&1 && ! command -v dhcpcd >/dev/null 2>&1; then
+        local CACHE="$SCRIPT_DIR/.busybox.pkg.tar.zst" m f
+        [[ -f "$CACHE" ]] || for m in https://mirror.rackspace.com/archlinux https://ftp.archlinux.org; do
+            f=$(curl -fsSL --connect-timeout 8 "$m/core/os/x86_64/" 2>/dev/null \
+                 | grep -oE 'busybox-static-[0-9][^"]*\.pkg\.tar\.zst' | head -1 || true)
+            if [[ -n "$f" ]] && curl -fsSL --connect-timeout 20 "$m/core/os/x86_64/$f" -o "$CACHE" 2>/dev/null; then
+                break
+            fi
+        done || true
+        if [[ -s "$CACHE" ]]; then
+            tar --use-compress-program=zstd -xf "$CACHE" -C "$R" usr/bin/busybox 2>/dev/null \
+                && ln -sf busybox "$R/usr/bin/udhcpc" \
+                && echo "  (busybox-static added for udhcpc)"
+        else
+            echo "  (no dhcp client available; use net=static in pixie.conf or install busybox/dhcpcd)"
+        fi
+    fi
+    # Kernel modules (skip in slim builds): lets init modprobe storage drivers.
+    # PIXIE_MODULES=full (default) | essential (curated subset + depmod)
     if [[ ${PIXIE_SLIM:-0} != 1 ]]; then
-        local KVER
+        local KVER MODELS
         KVER=$(ls /usr/lib/modules 2>/dev/null | sort -V | tail -1 || true)
+        MODELS="${PIXIE_MODULES:-full}"
         if [[ -n "$KVER" && -d "/usr/lib/modules/$KVER" ]]; then
-            echo "  kernel modules: $KVER"
-            cp -a "/usr/lib/modules/$KVER" "$R/usr/lib/modules/"
+            local DST="$R/usr/lib/modules/$KVER/kernel"
+            case "$MODELS" in
+            full) echo "  kernel modules: $KVER (full)"; cp -a "/usr/lib/modules/$KVER" "$R/usr/lib/modules/" ;;
+            essential)
+                echo "  kernel modules: $KVER (essential subset)"
+                local D=/usr/lib/modules/$KVER/kernel
+                mkdir -p "$DST"
+                for sub in lib crypto drivers/ata drivers/scsi drivers/nvme \
+                           drivers/block drivers/virtio drivers/mdio \
+                           drivers/net/ethernet/intel drivers/net/ethernet/8390 \
+                           drivers/usb/storage drivers/usb/core fs/fat fs/isofs; do
+                    if [[ -d "$D/$sub" ]]; then
+                        mkdir -p "$(dirname "$DST/$sub")"
+                        cp -a "$D/$sub" "$DST/$sub"
+                    fi
+                done
+                # depmod against the rootfs so modprobe resolves deps correctly
+                ( cd "$R" && depmod -b "$R" "$KVER" 2>/dev/null ) || true
+                ;;
+            esac
         fi
     else
         echo "  (slim build: no kernel modules)"
@@ -179,7 +243,7 @@ SSHD_CFG
 # [3/4] initrd + kernel
 # ---------------------------------------------------------------------------
 echo "[3/4] Packaging initrd + locating kernel..."
-( cd "$R" && find . | cpio -o -H newc --reproducible 2>/dev/null | gzip > "$B/initrd.img" )
+( cd "$R" && find . | cpio -o -H newc --reproducible 2>/dev/null | zstd -q -19 > "$B/initrd.img" )
 VMLINUXZ=$(for d in /usr/lib/modules/*/; do
         [[ -f "$d/vmlinuz" ]] && echo "${d%/}/vmlinuz"
     done | sort -V | tail -1)

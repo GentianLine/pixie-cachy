@@ -250,16 +250,25 @@ echo "=== Provisioning: disk=$DISK host=$HN ==="
 
 # [1/7] Partition (UEFI or BIOS)
 echo "[1/7] Partitioning $DISK..."
-sgdisk --zap-all "$DISK" 2>/dev/null || true
-if [[ -s /sys/firmware/efi/fw_platform_size ]]; then
-    sgdisk -n 1:1:+100M -t 1:ef00 -c 1:EFI "$DISK"
-    sgdisk -n 2:0:0 -t 2:8300 -c 2:BTRFS "$DISK"
-    EFI_P="${DISK}1"; BTR_P="${DISK}2"
+if [[ -s /sys/firmware/efi/fw_platform_size ]]; then UEFI=1; else UEFI=0; fi
+if command -v sgdisk >/dev/null 2>&1; then
+    sgdisk --zap-all "$DISK" 2>/dev/null || true
+    if [[ $UEFI -eq 1 ]]; then
+        sgdisk -n 1:1:+100M -t 1:ef00 -c 1:EFI "$DISK"
+        sgdisk -n 2:0:0 -t 2:8300 -c 2:BTRFS "$DISK"
+    else
+        sgdisk -n 1:1:+500M -t 1:8300 -c 1:BOOT "$DISK"
+        sgdisk -n 2:0:0 -t 2:8300 -c 2:BTRFS "$DISK"
+    fi
 else
-    sgdisk -n 1:1:+500M -t 1:8300 -c 1:BOOT "$DISK"
-    sgdisk -n 2:0:0 -t 2:8300 -c 2:BTRFS "$DISK"
-    EFI_P=""; BTR_P="${DISK}2"
+    # sfdisk fallback (gptfdisk not in initrd)
+    if [[ $UEFI -eq 1 ]]; then
+        printf 'label: gpt\nname=EFI,size=+100M,type=ef00\nname=BTRFS,size=-,type=8300\n' | sfdisk "$DISK"
+    else
+        printf 'label: gpt\nname=BOOT,size=+500M,type=8300\nname=BTRFS,size=-,type=8300\n' | sfdisk "$DISK"
+    fi
 fi
+if [[ $UEFI -eq 1 ]]; then EFI_P="${DISK}1"; BTR_P="${DISK}2"; else EFI_P=""; BTR_P="${DISK}2"; fi
 
 # [2/7] btrfs + standard CachyOS subvolume layout
 echo "[2/7] Creating btrfs subvolumes..."
@@ -287,6 +296,8 @@ fi
 # [3/7] Pacstrap with CachyOS + Arch repos
 echo "[3/7] pacstrap (5-15 min)..."
 cat > /etc/pacman.conf << 'PAC_CONF'
+[options]
+SigLevel = Never
 [core]
 Include = /etc/pacman.d/mirrorlist
 [extra]
