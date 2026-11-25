@@ -104,6 +104,22 @@ Agent connects → provision.sh:
   → GRUB with snapshot entries → reboot → verify
 ```
 
+## No server? Use the USB ISO
+
+Don't want to run a PXE server (or you're provisioning your own machine)?
+`usb/build-usb-iso.sh` wraps the same initrd in a BIOS+UEFI-bootable ISO you
+dd onto a stick. At boot it reads **`pixie.conf`** (from the stick, an HTTP
+URL, or embedded) and hands over to an agent:
+
+* **`agent=remote`** — waits with key-only SSH for an existing pixie-cachy
+  agent. The PXE flow minus the network server.
+* **`agent=local`** — the machine is its own agent: an LLM API key in the
+  config drives the install on the spot. No other computer needed, and the
+  agent capability persists onto the installed system.
+
+Key-only SSH everywhere, no passwords ever. See [docs/usb-iso.md](docs/usb-iso.md)
+for the full config reference, build modes, and testing.
+
 ## Quick start
 
 ```bash

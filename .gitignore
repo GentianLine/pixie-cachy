@@ -4,3 +4,6 @@ http/initrd.img
 server/tftp/ipxe.pxe
 server/tftp/ipxe.efi
 test/run/
+usb/pixie-usb.iso
+*.log
+qemu.pid

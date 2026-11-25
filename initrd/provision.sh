@@ -102,6 +102,33 @@ systemctl enable snapper-cleanup.timer
 snapper --no-dbus create -d "fresh-install-$(date)"
 '
 
+# [usb] USB mode only: persist the local-agent capability onto the new
+# system so it can keep managing itself after reboot (no-op in PXE mode —
+# /run/pixie/pixie.conf exists only when booted from the USB ISO).
+if [[ -f /run/pixie/pixie.conf ]]; then
+    echo "[usb] Persisting pixie agent onto new system..."
+    mkdir -p "$MNT/usr/local/bin" "$MNT/etc/pixie"
+    cp /usr/local/bin/local-agent.sh "$MNT/usr/local/bin/local-agent.sh"
+    chmod +x "$MNT/usr/local/bin/local-agent.sh"
+    cp /run/pixie/pixie.conf "$MNT/etc/pixie/pixie.conf"
+    arch-chroot "$MNT" pacman -S --noconfirm jq >/dev/null 2>&1 || \
+        echo "  (warning: could not install jq on new system; local agent needs it)"
+    cat > "$MNT/etc/systemd/system/pixie-agent.service" << 'SVC'
+[Unit]
+Description=pixie-cachy local LLM agent
+After=network-online.target sshd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/local-agent.sh
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+SVC
+fi
+
 umount -R "$MNT"
 sync
 echo "=== Install complete. Rebooting into installed system ==="

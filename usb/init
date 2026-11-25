@@ -1,0 +1,154 @@
+#!/bin/sh
+# /init for pixie-cachy USB ISO (BIOS + UEFI).
+# Boots from a USB stick / CD, reads pixie.conf, sets up network +
+# key-only SSH, then hands over to an agent:
+#   agent=remote  -> wait for an existing pixie-cachy agent over SSH
+#   agent=local   -> run the on-machine LLM agent (usb/local-agent.sh)
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+echo "pixie-cachy USB init"
+
+# Pseudo-filesystems
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null || true
+# Load storage drivers so the target disk is visible (modules ship in the
+# rootfs via the linux package)
+for m in usb_storage uas sd_mod nvme nvme_core ahci mpt3fus; do
+    modprobe "$m" 2>/dev/null || true
+done
+mount -t tmpfs tmp /tmp
+mkdir -p /run && mount -t tmpfs run /run
+mkdir -p /media /var/log
+
+# ---------------------------------------------------------------------------
+# Find and mount the boot medium (ISO9660 partition of a dd'd stick, or CD)
+# ---------------------------------------------------------------------------
+MEDIUM_DEV=""
+for cand in /dev/sr0 /dev/sda1 /dev/sdb1 /dev/sdc1 /dev/sdd1 \
+            /dev/nvme0n1p1 /dev/nvme0n1p2; do
+    [[ -b $cand ]] || continue
+    if mount -o ro "$cand" /media 2>/dev/null; then
+        MEDIUM_DEV="$cand"
+        break
+    fi
+done
+if [[ -z "$MEDIUM_DEV" ]]; then
+    echo "WARNING: no boot medium found; using embedded config only"
+fi
+
+# ---------------------------------------------------------------------------
+# Locate pixie.conf: boot medium > config_url (from embedded) > embedded
+# ---------------------------------------------------------------------------
+EMBEDDED=/etc/pixie/pixie.conf
+CONF=""
+if [[ -f /media/pixie.conf ]]; then
+    CONF=/media/pixie.conf
+elif [[ -f "$EMBEDDED" ]]; then
+    CONF="$EMBEDDED"
+    URL=$(sed -n 's/^config_url[[:space:]]*=[[:space:]]*//p' "$EMBEDDED" | head -1)
+    if [[ -n "$URL" ]] && curl -fsSL --connect-timeout 5 "$URL" -o /tmp/pixie.conf 2>/dev/null; then
+        CONF=/tmp/pixie.conf
+        echo "config fetched from $URL"
+    fi
+fi
+[[ -z "$CONF" || ! -f "$CONF" ]] && { echo "ERROR: no pixie.conf found anywhere"; exec /bin/sh; }
+echo "config: $CONF"
+mkdir -p /run/pixie
+cp "$CONF" /run/pixie/pixie.conf
+
+# Tiny INI reader: cfg <key> [default] (strips inline # comments)
+cfg() {
+    local v
+    v=$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" | head -1 | sed 's/[[:space:]]*#.*$//')
+    echo "${v:-${2:-}}"
+}
+
+HOSTNAME_C=$(cfg hostname target-01)
+DISK=$(cfg disk auto)
+NET=$(cfg net dhcp)
+AGENT=$(cfg agent remote)
+LLM_KEY=$(cfg llm_api_key "")
+echo "host=$HOSTNAME_C disk=$DISK net=$NET agent=$AGENT"
+
+# ---------------------------------------------------------------------------
+# Networking
+# ---------------------------------------------------------------------------
+dhcp() { # dhcp <iface>
+    if command -v udhcpc >/dev/null 2>&1; then
+        udhcpc -i "$1" -q -t 10 -n 2>/dev/null || echo "WARNING: dhcp failed"
+    elif command -v dhcpcd >/dev/null 2>&1; then
+        dhcpcd -t 10 -T 10 "$1" 2>/dev/null || echo "WARNING: dhcp failed"
+    else
+        echo "WARNING: no dhcp client available (udhcpc/dhcpcd)"
+    fi
+}
+IFACE=""
+for i in eth0 enp0s3 ens33 eno1 ens18 wlan0; do
+    ip link show "$i" &>/dev/null && { IFACE="$i"; break; }
+done
+if [[ -z "$IFACE" ]]; then
+    echo "WARNING: no network interface found"
+else
+    ip link set "$IFACE" up 2>/dev/null
+    if [[ "$NET" == static ]]; then
+        IP=$(cfg ip ""); GW=$(cfg gw ""); DNS=$(cfg dns "1.1.1.1")
+        if [[ -n "$IP" ]]; then
+            ip addr add "$IP" dev "$IFACE"
+            [[ -n "$GW" ]] && ip route add default via "$GW"
+            echo "${DNS//,/\n}" > /etc/resolv.conf
+            echo "static IP on $IFACE: $IP"
+        else
+            echo "net=static but no ip= set; falling back to dhcp"
+            dhcp "$IFACE"
+        fi
+    else
+        dhcp "$IFACE"
+    fi
+fi
+IP=$(ip -4 addr show 2>/dev/null | grep -oP '(?<=inet )\d+\.\d+\.\d+\.\d+' | grep -v '^127\.' | head -1)
+hostname "$HOSTNAME_C" 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
+# SSH (key-only). Baked-in agent key + optional ssh_pubkey from config.
+# ---------------------------------------------------------------------------
+mkdir -p /run/sshd /root/.ssh
+if [[ -f /root/.ssh/authorized_keys ]]; then
+    PUB=$(cfg ssh_pubkey "")
+    [[ -n "$PUB" ]] && echo "$PUB" >> /root/.ssh/authorized_keys
+fi
+chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys 2>/dev/null || true
+SSHD=""
+for c in /usr/sbin/sshd /usr/bin/sshd; do
+    [[ -x "$c" ]] && { SSHD="$c"; break; }
+done
+if [[ -n "$SSHD" ]]; then
+    "$SSHD" -D -e &
+    echo "sshd up (key-only)${IP:+ at $IP}"
+else
+    echo "ERROR: sshd not found in initrd"
+fi
+
+# ---------------------------------------------------------------------------
+# Hand over to the agent
+# ---------------------------------------------------------------------------
+# PID-1 keepalive: never exit (a dead init panics the kernel)
+keepalive() { while true; do sleep 3600 & wait $!; done; }
+
+case "$AGENT" in
+local)
+    if [[ -z "$LLM_KEY" || "$LLM_KEY" == REPLACE_ME ]]; then
+        echo "agent=local but llm_api_key not set; falling back to remote mode"
+        echo "READY $IP $HOSTNAME_C (fallback: remote)" > /tmp/pixie-cachy-ready
+        keepalive
+    else
+        # Run as a child (not exec): if it exits we stay up for debugging
+        /usr/local/bin/local-agent.sh
+        echo "local agent exited; system stays up for debugging"
+        keepalive
+    fi ;;
+*)
+    echo "READY $IP $HOSTNAME_C" > /tmp/pixie-cachy-ready
+    echo "agent=remote: waiting for agent SSH connection..."
+    keepalive ;;
+esac
