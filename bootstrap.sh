@@ -112,7 +112,12 @@ http/initrd.img
 server/tftp/ipxe.pxe
 server/tftp/ipxe.efi
 test/run/
+test/extract/
+test/*.pkg.tar.zst
 usb/pixie-usb.iso
+usb/pixie-usb-qemu.iso
+usb/.glibc-safe/
+usb/.busybox.pkg.tar.zst
 *.log
 qemu.pid
 CACHY_PXE_GITIGNORE

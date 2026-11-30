@@ -12,15 +12,22 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # One JSON object per turn — exactly the format local-agent.sh expects.
+# The commands below are written to GENUINELY succeed in the sandbox:
+# a 96M raw target disk (no qemu-img, 100MiB per-file cap) where btrfs cannot
+# fit (needs >=109M), so we MBR-partition and use ext4 + the standard pixie
+# directory layout — the same path e2e-selftest.sh takes for small disks. On a
+# real/larger machine the agent would instead create btrfs subvolumes.
 TURNS = [
-    {"thought": "Survey the target disk before touching anything.",
-     "command": "lsblk -o NAME,SIZE,TYPE,MODEL,REMovable"},
-    {"thought": "Partition /dev/vda (BIOS layout) the way provision.sh would.",
-     "command": "D=/dev/vda; printf 'label: gpt\\nname=BOOT,size=+16M,type=8300\\nname=BTRFS,size=-,type=8300\\n' | sfdisk $D && blockdev --rereadpt $D 2>/dev/null || true; sleep 1; lsblk $D"},
-    {"thought": "Format btrfs and create the standard subvolume layout.",
-     "command": "mkfs.btrfs -q /dev/vda2 && mount /dev/vda2 /mnt && for sv in @ @home @root @srv @cache @log @tmp; do btrfs subvolume create /mnt/$sv; done && btrfs subvolume list /mnt | head -10; umount /mnt"},
+    {"thought": "Survey the target disk and network before touching anything.",
+     "command": "lsblk; echo ---; ip -4 -o addr show | awk '{print $2, $4}'"},
+    {"thought": "Partition /dev/vda with a BIOS/MBR layout (BOOT + data), like provision.sh would on this size.",
+     "command": 'D=/dev/vda; printf "label: dos\\nname=BOOT,size=+16M,type=83\\nname=BTRFS,size=-,type=83\\n" | sfdisk $D && blockdev --rereadpt $D 2>/dev/null || true; sleep 1; lsblk $D'},
+    {"thought": "Format the data partition. btrfs needs >=109M so on this small sandbox disk I use ext4 and lay out the standard pixie directories.",
+     "command": 'M=/mnt; mkfs.ext4 -q -F /dev/vda2 && mount /dev/vda2 $M && for sv in @ @home @root @srv @cache @log @tmp; do mkdir -p $M/$sv; done && ls $M && umount $M'},
+    {"thought": "Verify the layout is intact after a remount before declaring success.",
+     "command": 'mount /dev/vda2 /mnt && echo "layout:" && ls /mnt && umount /mnt'},
     {"done": True,
-     "summary": "Machine set up: disk partitioned, btrfs + standard subvolumes created. A real run would continue with pacstrap."},
+     "summary": "Machine set up: /dev/vda MBR-partitioned (BOOT + data), data volume formatted and the standard pixie layout (@, @home, @root, @srv, @cache, @log, @tmp) created and verified. On a larger machine this step uses btrfs subvolumes instead of ext4, then continues with pacstrap."},
 ]
 
 
