@@ -10,16 +10,25 @@ echo "=== Provisioning: disk=$DISK host=$HN ==="
 
 # [1/7] Partition (UEFI or BIOS)
 echo "[1/7] Partitioning $DISK..."
-sgdisk --zap-all "$DISK" 2>/dev/null || true
-if [[ -s /sys/firmware/efi/fw_platform_size ]]; then
-    sgdisk -n 1:1:+100M -t 1:ef00 -c 1:EFI "$DISK"
-    sgdisk -n 2:0:0 -t 2:8300 -c 2:BTRFS "$DISK"
-    EFI_P="${DISK}1"; BTR_P="${DISK}2"
+if [[ -s /sys/firmware/efi/fw_platform_size ]]; then UEFI=1; else UEFI=0; fi
+if command -v sgdisk >/dev/null 2>&1; then
+    sgdisk --zap-all "$DISK" 2>/dev/null || true
+    if [[ $UEFI -eq 1 ]]; then
+        sgdisk -n 1:1:+100M -t 1:ef00 -c 1:EFI "$DISK"
+        sgdisk -n 2:0:0 -t 2:8300 -c 2:BTRFS "$DISK"
+    else
+        sgdisk -n 1:1:+500M -t 1:8300 -c 1:BOOT "$DISK"
+        sgdisk -n 2:0:0 -t 2:8300 -c 2:BTRFS "$DISK"
+    fi
 else
-    sgdisk -n 1:1:+500M -t 1:8300 -c 1:BOOT "$DISK"
-    sgdisk -n 2:0:0 -t 2:8300 -c 2:BTRFS "$DISK"
-    EFI_P=""; BTR_P="${DISK}2"
+    # sfdisk fallback (gptfdisk not in initrd)
+    if [[ $UEFI -eq 1 ]]; then
+        printf 'label: gpt\nname=EFI,size=+100M,type=ef00\nname=BTRFS,size=-,type=8300\n' | sfdisk "$DISK"
+    else
+        printf 'label: gpt\nname=BOOT,size=+500M,type=8300\nname=BTRFS,size=-,type=8300\n' | sfdisk "$DISK"
+    fi
 fi
+if [[ $UEFI -eq 1 ]]; then EFI_P="${DISK}1"; BTR_P="${DISK}2"; else EFI_P=""; BTR_P="${DISK}2"; fi
 
 # [2/7] btrfs + standard CachyOS subvolume layout
 echo "[2/7] Creating btrfs subvolumes..."
@@ -47,6 +56,8 @@ fi
 # [3/7] Pacstrap with CachyOS + Arch repos
 echo "[3/7] pacstrap (5-15 min)..."
 cat > /etc/pacman.conf << 'PAC_CONF'
+[options]
+SigLevel = Never
 [core]
 Include = /etc/pacman.d/mirrorlist
 [extra]
@@ -101,6 +112,33 @@ SNAPPER_CFG
 systemctl enable snapper-cleanup.timer
 snapper --no-dbus create -d "fresh-install-$(date)"
 '
+
+# [usb] USB mode only: persist the local-agent capability onto the new
+# system so it can keep managing itself after reboot (no-op in PXE mode —
+# /run/pixie/pixie.conf exists only when booted from the USB ISO).
+if [[ -f /run/pixie/pixie.conf ]]; then
+    echo "[usb] Persisting pixie agent onto new system..."
+    mkdir -p "$MNT/usr/local/bin" "$MNT/etc/pixie"
+    cp /usr/local/bin/local-agent.sh "$MNT/usr/local/bin/local-agent.sh"
+    chmod +x "$MNT/usr/local/bin/local-agent.sh"
+    cp /run/pixie/pixie.conf "$MNT/etc/pixie/pixie.conf"
+    arch-chroot "$MNT" pacman -S --noconfirm jq >/dev/null 2>&1 || \
+        echo "  (warning: could not install jq on new system; local agent needs it)"
+    cat > "$MNT/etc/systemd/system/pixie-agent.service" << 'SVC'
+[Unit]
+Description=pixie-cachy local LLM agent
+After=network-online.target sshd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/local-agent.sh
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+SVC
+fi
 
 umount -R "$MNT"
 sync

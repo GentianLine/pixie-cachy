@@ -32,6 +32,7 @@ chmod +x "$R/init"
 mkdir -p "$R/usr/local/bin"
 cp "$SCRIPT_DIR/provision.sh" "$R/usr/local/bin/provision.sh"
 cp "$SCRIPT_DIR/post-install.sh" "$R/usr/local/bin/post-install.sh"
+cp "$SCRIPT_DIR/machine-scan.sh" "$R/usr/local/bin/machine-scan.sh"
 
 # Bake the agent public key into root's authorized_keys
 mkdir -p "$R/root/.ssh"

@@ -1,0 +1,15 @@
+# pixie.conf for the local-agent plan/confirm TEST (QEMU + mock LLM).
+# agent=local + dry_run=1: the machine scans itself, the mock LLM proposes a plan,
+# we approve it over SSH, and the agent logs the provision.sh command it WOULD run
+# instead of wiping/installing (no outbound network / pacstrap needed in sandbox).
+hostname =
+disk = auto
+net = static
+ip = 10.0.2.15/24
+gw = 10.0.2.2
+dns = 10.0.2.3
+agent = local
+llm_base_url = http://10.0.2.2:8901/v1
+llm_api_key = test-key
+llm_model = mock
+dry_run = 1

@@ -1,0 +1,57 @@
+# pixie.conf — configuration for the pixie-cachy USB ISO
+#
+# Placement (checked in this order at boot):
+#   1. /pixie.conf on the boot medium itself (edit it on a Ventoy data
+#      partition, or rebuild the ISO with: usb/build-usb-iso.sh my.conf)
+#   2. config_url below — fetched over HTTP if set and no local copy exists
+#   3. the copy embedded in the ISO at build time (/etc/pixie/pixie.conf)
+#
+# Syntax: key=value, one per line. '#' starts a comment. No quotes needed.
+
+# ---------------------------------------------------------------- identity
+hostname = target-01          # hostname of the installed system
+
+# ------------------------------------------------------------------ disk
+disk = auto                   # 'auto' = largest non-removable disk,
+                              # or an explicit device: /dev/nvme0n1, /dev/sda
+
+# ------------------------------------------------------------- networking
+net = dhcp                    # dhcp | static
+# For net=static:
+ip = 192.168.1.50/24
+gw = 192.168.1.1
+dns = 1.1.1.1,9.9.9.9         # comma-separated
+
+# ------------------------------------------------------------ agent mode
+# remote: the machine boots, opens key-only SSH and WAITS. An existing
+#         pixie-cachy agent (agent/provision.sh over LAN) drives the install.
+#         This is the classic PXE flow, minus the network server.
+# local:  an LLM agent runs ON THIS MACHINE using an API key below. No other
+#         machine needed — the most accessible mode for a single PC.
+agent = local
+
+# For agent=remote: public key(s) the remote agent may use (in addition to
+# any key baked into the ISO at build time). One per line is not supported;
+# put it all on one line or rebuild with your key.
+ssh_pubkey =
+
+# For agent=local: any OpenAI-compatible chat-completions endpoint works
+# (OpenRouter, OpenAI, Groq, Together, local Ollama/vLLM, ...).
+llm_base_url = https://openrouter.ai/api/v1
+llm_api_key = REPLACE_ME
+llm_model = openai/gpt-4o
+
+# --------------------------------------------------------- install extras
+packages = base-devel,git,curl,htop   # extra packages added to the pacstrap list
+timezone = UTC
+
+# Plan-and-confirm: before installing, the agent scans the machine (read-only),
+# proposes a plan (disk + hostname — it may suggest a cute name), and waits for you
+# to approve. The plan lands in /run/pixie/plan.json; to proceed write 'approve' to
+# /run/pixie/decision (over SSH or the console), or 'abort' to cancel.
+dry_run = 0                   # 1 = agent plans + waits for approval, then LOGS the
+                              #   provision.sh command it would run instead of
+                              #   installing (no network needed; great for testing)
+
+# Optional: fetch a different config over HTTP at boot (overrides embedded).
+config_url =

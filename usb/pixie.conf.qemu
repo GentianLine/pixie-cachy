@@ -1,0 +1,9 @@
+# pixie.conf for QEMU tests — slirp (user-mode networking) always hands the
+# guest 10.0.2.15, so use a static address: no DHCP client needed.
+hostname = target-01
+disk = auto
+net = static
+ip = 10.0.2.15/24
+gw = 10.0.2.2
+dns = 10.0.2.3
+agent = remote
