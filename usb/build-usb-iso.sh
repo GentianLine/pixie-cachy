@@ -217,6 +217,7 @@ mkdir -p "$R/usr/local/bin" "$R/etc/pixie"
 cp "$SCRIPT_DIR/local-agent.sh"  "$R/usr/local/bin/local-agent.sh"
 cp "$PROJECT_DIR/initrd/provision.sh"    "$R/usr/local/bin/provision.sh"
 cp "$PROJECT_DIR/initrd/post-install.sh" "$R/usr/local/bin/post-install.sh"
+cp "$PROJECT_DIR/initrd/machine-scan.sh" "$R/usr/local/bin/machine-scan.sh"
 chmod +x "$R"/usr/local/bin/*.sh
 cp "$CONF_IN" "$R/etc/pixie/pixie.conf"   # embedded fallback copy
 # Bake the agent public key if a PXE agent-auth dir exists (remote mode)

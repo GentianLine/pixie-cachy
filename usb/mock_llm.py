@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Mock OpenAI-compatible chat-completions server for pixie-cachy local-agent tests.
 
-Serves a scripted conversation: each POST /chat/completions returns the next
-turn based on how many user messages the client has sent so far. Every request
-is logged to stdout as the transcript. Stdlib only.
+Serves a scripted PLAN (the local-agent now asks the LLM for a proposed plan, not a
+stream of commands). Each POST /chat/completions returns the next turn based on how
+many user messages the client has sent so far. Every request is logged to stdout.
+Stdlib only.
 
 Usage: python3 usb/mock_llm.py [port]   (default 8901)
 """
@@ -11,23 +12,16 @@ import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-# One JSON object per turn — exactly the format local-agent.sh expects.
-# The commands below are written to GENUINELY succeed in the sandbox:
-# a 96M raw target disk (no qemu-img, 100MiB per-file cap) where btrfs cannot
-# fit (needs >=109M), so we MBR-partition and use ext4 + the standard pixie
-# directory layout — the same path e2e-selftest.sh takes for small disks. On a
-# real/larger machine the agent would instead create btrfs subvolumes.
+# One JSON object per turn — exactly the format local-agent.sh's Phase B expects.
+# The agent asks for a plan; we propose one (disk + hostname). On this sandbox the
+# target is /dev/vda with boot medium /dev/sr0, so /dev/vda is the clean choice.
 TURNS = [
-    {"thought": "Survey the target disk and network before touching anything.",
-     "command": "lsblk; echo ---; ip -4 -o addr show | awk '{print $2, $4}'"},
-    {"thought": "Partition /dev/vda with a BIOS/MBR layout (BOOT + data), like provision.sh would on this size.",
-     "command": 'D=/dev/vda; printf "label: dos\\nname=BOOT,size=+16M,type=83\\nname=BTRFS,size=-,type=83\\n" | sfdisk $D && blockdev --rereadpt $D 2>/dev/null || true; sleep 1; lsblk $D'},
-    {"thought": "Format the data partition. btrfs needs >=109M so on this small sandbox disk I use ext4 and lay out the standard pixie directories.",
-     "command": 'M=/mnt; mkfs.ext4 -q -F /dev/vda2 && mount /dev/vda2 $M && for sv in @ @home @root @srv @cache @log @tmp; do mkdir -p $M/$sv; done && ls $M && umount $M'},
-    {"thought": "Verify the layout is intact after a remount before declaring success.",
-     "command": 'mount /dev/vda2 /mnt && echo "layout:" && ls /mnt && umount /mnt'},
-    {"done": True,
-     "summary": "Machine set up: /dev/vda MBR-partitioned (BOOT + data), data volume formatted and the standard pixie layout (@, @home, @root, @srv, @cache, @log, @tmp) created and verified. On a larger machine this step uses btrfs subvolumes instead of ext4, then continues with pacstrap."},
+    {"plan": {"disk": "/dev/vda", "hostname": "wisp"},
+     "summary": "Target /dev/vda is clean (boot medium is /dev/sr0). Partition it and "
+                "install CachyOS on btrfs with the standard subvolume layout; hostname 'wisp'."},
+    # If the agent asks again (e.g. after a nudge), just re-assert the plan.
+    {"plan": {"disk": "/dev/vda", "hostname": "wisp"},
+     "summary": "Plan unchanged: /dev/vda, hostname 'wisp'."},
 ]
 
 

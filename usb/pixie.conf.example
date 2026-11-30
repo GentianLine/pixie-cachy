@@ -45,5 +45,13 @@ llm_model = openai/gpt-4o
 packages = base-devel,git,curl,htop   # extra packages added to the pacstrap list
 timezone = UTC
 
+# Plan-and-confirm: before installing, the agent scans the machine (read-only),
+# proposes a plan (disk + hostname — it may suggest a cute name), and waits for you
+# to approve. The plan lands in /run/pixie/plan.json; to proceed write 'approve' to
+# /run/pixie/decision (over SSH or the console), or 'abort' to cancel.
+dry_run = 0                   # 1 = agent plans + waits for approval, then LOGS the
+                              #   provision.sh command it would run instead of
+                              #   installing (no network needed; great for testing)
+
 # Optional: fetch a different config over HTTP at boot (overrides embedded).
 config_url =

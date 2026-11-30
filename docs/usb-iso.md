@@ -16,19 +16,48 @@ USB stick (dd'd ISO) or Ventoy
       4. hand over:
            agent=remote → wait for an existing pixie-cachy agent over SSH
                            (exactly the PXE flow, minus the network server)
-           agent=local  → run local-agent.sh ON THE MACHINE: an LLM with an
-                           API key drives the install via a JSON command loop
+           agent=local  → run local-agent.sh ON THE MACHINE: scan, LLM proposes a
+                           plan, wait for you to approve, then install
     /usr/local/bin/provision.sh does the actual install (same script as PXE:
     btrfs subvolumes, pacstrap CachyOS repos, snapper, GRUB).
 ```
+
+## Plan & confirm
+
+Before anything is written to a disk, the agent **analyzes the machine and asks
+for approval** rather than assuming. This applies to both options (PXE/remote and
+USB/local):
+
+1. **Scan (read-only).** `machine-scan.sh` inspects the real hardware — disks
+   (sizes, types, removable, existing mounts), network, CPU/RAM — and writes a
+   machine-readable plan to `/run/pixie/plan.json` plus a human summary. It picks
+   a recommended install disk (largest clean, non-removable, never the boot
+   medium) and offers hostname suggestions — including **cute names** for people
+   who don't want to think.
+2. **Propose.** The agent presents that plan: which disk, which hostname, and the
+   OS/filesystem (CachyOS on btrfs — our good default). In `agent=local` mode the
+   LLM may refine the choice; in remote mode the human sees it in their terminal.
+3. **Confirm.** Nothing installs until you approve:
+   - **remote:** answer the prompt in your agent-machine terminal (proceed /
+     change disk / change hostname / pick a suggested name).
+   - **local:** write `approve` to `/run/pixie/decision` over SSH or the console
+     (`echo approve > /run/pixie/decision`; add `hostname=… disk=…` to change,
+     or `abort` to cancel).
+4. **Install.** The approved plan drives `provision.sh`.
+
+We keep it simple for now: OS/filesystem/layout stay at their defaults (CachyOS on
+btrfs), but they are *fields in the plan*, so extending “which distro / which fs”
+later is a config change, not an install rewrite. `dry_run = 1` runs steps 1–3 and
+then logs the exact `provision.sh` command it would run instead of installing —
+useful for testing (see `usb/e2e-local-agent.sh`).
 
 ## pixie.conf
 
 `usb/pixie.conf.example` is fully commented. Keys: `hostname`, `disk`
 (`auto` = largest non-removable disk), `net` (`dhcp`/`static` + `ip`/`gw`/`dns`),
 `agent` (`remote`/`local`), `ssh_pubkey`, `llm_base_url`, `llm_api_key`,
-`llm_model`, `packages`, `timezone`, `config_url`. Inline `#` comments are
-ignored. Config precedence at boot:
+`llm_model`, `packages`, `timezone`, `dry_run`, `config_url`. Inline `#` comments
+are ignored. Config precedence at boot:
 
 1. `/pixie.conf` on the boot medium (edit it on a Ventoy data partition,
    or rebuild: `usb/build-usb-iso.sh my.conf`)

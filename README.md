@@ -55,6 +55,12 @@ server and have machines on the network. **Choose Option B (USB ISO)** when you
 don't want to run a server, or the machine should be its own agent
 (`agent=local`: an LLM API key in `pixie.conf` drives the install on the spot).
 
+**And before either one touches a disk:** the agent scans the machine (read-only),
+shows you a **plan** — which disk, which hostname (with cute-name suggestions if you'd
+rather not think) — and waits for your **approval** before installing. You can change
+the disk or hostname, or cancel. Full details:
+[docs/usb-iso.md](docs/usb-iso.md#plan--confirm).
+
 ## What it does
 
 Point an empty machine at your LAN and power it on — or boot it from a USB stick.
@@ -326,10 +332,14 @@ in this environment.
   the ISO, connects as the agent over key-only SSH, and runs the setup
   conversation turn-by-turn against a virtual target disk — config check →
   disk/network survey → partition → format + standard layout → verify remount.
-- **USB — local LLM-agent loop.** `usb/e2e-local-agent.sh` (PASS): boots with
-  `agent=local`, points at a mock OpenAI-compatible server, and the on-machine
-  agent runs its scripted turns (survey → partition → format+layout → verify)
-  and returns `{"done":true}`.
+- **Plan & confirm.** `machine-scan.sh` reads the real hardware (disks, mounts,
+  network, CPU/RAM) and writes `/run/pixie/plan.json` + a human summary with cute
+  hostname suggestions; nothing installs until the agent gets an explicit `approve`
+  in `/run/pixie/decision` (or a terminal prompt, for remote).
+- **USB — local LLM-agent: plan → confirm → (dry-run) install.**
+  `usb/e2e-local-agent.sh` (PASS): boots with `agent=local`, the on-machine agent
+  scans, a mock LLM proposes `{disk, hostname}`, we approve over SSH, and the agent
+  logs the exact `provision.sh <disk> <hostname>` it would run (`dry_run=1`).
 
 **Not yet tested — needs real hardware or a live API:**
 
@@ -343,8 +353,9 @@ in this environment.
 - **Physical USB stick.** Building the ISO and booting it in QEMU is proven;
   `dd`'ing to real metal and BIOS/UEFI boot from an actual stick (and Ventoy) is
   not yet exercised here.
-- **`agent=local` against a real LLM.** Only a mock OpenAI endpoint was driven;
-  a live OpenRouter/OpenAI/Groq/Ollama key driving a real install is the open leg.
+- **`agent=local` against a real LLM (and a real install).** Only a mock endpoint
+  was driven, and only with `dry_run`. A live OpenRouter/OpenAI/Groq/Ollama key
+  proposing a plan that you then approve for a real pacstrap install is the open leg.
 
 ## Testing without real hardware
 
