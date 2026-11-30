@@ -70,7 +70,8 @@ listen-address=$SERVER_IP
 dhcp-range=$SUBNET,static,routers,$SERVER_IP,24h
 dhcp-option=3,$SERVER_IP
 dhcp-option=6,1.1.1.1,8.8.8.8
-pxe-service=x86PC, "pixie-cachy", ipxe
+pxe-service=x86PC, "pixie-cachy", ipxe.pxe
+pxe-service=EFI64, "pixie-cachy (UEFI)", ipxe.efi
 enable-tftp
 tftp-root=$PROJ/server/tftp
 port-range=2000,3000
